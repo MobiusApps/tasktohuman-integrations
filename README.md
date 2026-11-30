@@ -100,6 +100,17 @@ A Make custom app in [`make`](make) (1.0.0, not available in Make yet; MIT), kep
 script: Create a Task, Get a Task, Cancel a Task, Search Tasks, Watch Finished Tasks (polling and instant), Make an API
 Call. Modules, tests and what only Make can prove: [make/README.md](make/README.md).
 
+## GitHub Action
+
+| Action | Folder | Status |
+| --- | --- | --- |
+| TaskToHuman GitHub Action | [`github-action`](github-action) | 1.0.0; `uses: MobiusApps/tasktohuman-integrations/github-action@<full commit SHA> # github-action-v1.0.0` |
+
+Creates a task from any GitHub Actions workflow (approvals, data entry, reviews) and outputs its id and link;
+optionally waits for the decision, and can withdraw the task type's older open tasks first. A JavaScript action on the
+runner's Node.js 24 with no dependencies: GitHub-hosted and self-hosted runners alike. Inputs, outputs and examples:
+[github-action/README.md](github-action/README.md).
+
 ## The contract they are tested against
 
 - `openapi/public-v1.json`: the OpenAPI description of the public API `/v1`, from which the
@@ -146,6 +157,13 @@ npm test             # builds, then node:test with Zapier's app tester against a
 npm run validate     # Zapier's local schema check: no login, no network
 ```
 
+### GitHub Action (`github-action`)
+
+```sh
+cd github-action
+node --test "test/*.test.mjs"       # against a local fake API only; nothing to install or build
+```
+
 ### Make app (`make`)
 
 ```sh
@@ -168,7 +186,8 @@ PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -v     # against a
 ## CI
 
 `.github/workflows/sdk-ci.yml` (pushes to `main`, pull requests from this repository's own branches, manual dispatch)
-has one job per SDK, one for the n8n node, one for the Zapier app and one for the Make app, and runs the steps above;
+has one job per SDK, one for the n8n node, one for the Zapier app, one for the Make app and one for the GitHub Action,
+and runs the steps above;
 the Python job runs on Python 3.10 and 3.14 and repeats the tests against the built wheel. A check
 (`.github/scripts/check-runners.py`) keeps every job on the project's self-hosted runner
 (`runs-on: [self-hosted, linux, x64, tasktohuman]`), except the two jobs that upload to npm, which run on a
@@ -222,6 +241,13 @@ When `sdk-ci` runs on `main` and every package job passes, its last job creates 
   `n8n-nodes-tasktohuman-<version>.tgz`), the Python sdist and wheel, each with its SHA-256 in the notes. They are
   the files a publish would send; the release itself publishes nothing to npm or PyPI. The packages have no runtime
   dependencies (CI checks that), so there is no SBOM.
+
+**The GitHub Action** is not published anywhere: workflows reference it by commit. When
+`github-action/package.json`'s version (`X.Y.Z`) has no tag yet, the release job also tags the released commit
+`github-action-v<version>` and moves `github-action-v<major>` to it, unless a higher version of that major is tagged
+already; the notes name the version, the tags and the full commit SHA to pin. A version that is tagged already
+changes nothing, and pre-releases are never tagged. A new version: raise `github-action/package.json`'s version and
+give `github-action/CHANGELOG.md` a dated top entry in the same commit.
 
 "Previous release" in the notes is the newest release of a commit this one descends from. If a newer run of the
 workflow cancels this job halfway, at most a draft is left; a later release finishes or (after a day) deletes it.

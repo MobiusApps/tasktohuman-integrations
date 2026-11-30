@@ -4,6 +4,7 @@
       GITHUB_TOKEN (contents: write), GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_RUN_ID, GITHUB_SERVER_URL, GITHUB_API_URL
       RELEASE_INTRO   one line of text that opens the notes
       RELEASE_FACTS   optional JSON list of [label, value] pairs for the table under it
+      ACTION_VERSION  optional: github-action/package.json's version, for the GitHub Action's tags (tag_action)
 
 What this file does:
   - the name: the UTC date and a two-digit counter that starts at 00 every day (next_name); the
@@ -13,7 +14,9 @@ What this file does:
   - draft first, files next, published last: a release is never visible half-filled, and the order is the one
     GitHub asks for where immutable releases are turned on;
   - the notes' shared parts: the table of facts, the attached files with their SHA-256, the commits since the
-    previous release (subject lines only: no authors, no e-mail addresses).
+    previous release (subject lines only: no authors, no e-mail addresses);
+  - the GitHub Action's tags (tag_action): github-action-v<version> on the released commit when that version has no
+    tag yet, and github-action-v<major> moved to it when it is the newest of its major; never for a pre-release.
 
 Standard library only. No checkout and no git: everything comes from the GitHub API with the job's GITHUB_TOKEN.
 """
@@ -481,6 +484,54 @@ def now_utc():
     return datetime.datetime.now(datetime.timezone.utc)
 
 
+# ---------------------------------------------------------------- the GitHub Action's tags
+
+ACTION_TAG = "github-action-v"
+RELEASE_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+
+
+def ref_sha(gh, tag):
+    """The commit a tag points to, or None when the tag does not exist."""
+    status, ref = gh.call("GET", "/git/ref/tags/%s" % urllib.parse.quote(tag, safe=""), tolerate=(404,))
+    if status == 404 or not isinstance(ref, dict):
+        return None
+    return (ref.get("object") or {}).get("sha")
+
+
+def tag_action(gh, sha, version):
+    """Tags the GitHub Action (github-action/, referenced as .../github-action@<ref>) released with commit `sha`:
+    github-action-v<version> when that version has no tag yet, and github-action-v<major> moved to the same commit when
+    no higher version of that major is tagged. A version that is tagged already (on another commit: it was not raised)
+    changes nothing; asked again for the same commit, only what is missing is done. Pre-releases (anything but X.Y.Z)
+    are never tagged. Returns the line for the notes."""
+    if not re.fullmatch(r"[0-9a-f]{40}", sha or ""):
+        raise Failure("GITHUB_SHA is not a commit: %r" % sha)
+    version = (version or "").strip()
+    if not RELEASE_VERSION.fullmatch(version):
+        return "%s (not X.Y.Z, so a pre-release or no version: not tagged)" % safe_text(version or "none", 40)
+    tag = ACTION_TAG + version
+    tagged = ref_sha(gh, tag)
+    if tagged and tagged != sha:
+        return "%s (`%s` is on an earlier commit: tags unchanged)" % (version, tag)
+    if not tagged:
+        gh.call("POST", "/git/refs", {"ref": "refs/tags/" + tag, "sha": sha})
+    major = version.split(".")[0]
+    moving = ACTION_TAG + major
+    newest = max((tuple(int(n) for n in m.groups())
+                  for m in (RELEASE_VERSION.fullmatch((r.get("ref") or "").replace("refs/tags/" + ACTION_TAG, "", 1))
+                            for r in gh.get("/git/matching-refs/tags/%s%s." % (ACTION_TAG, major)) or [])
+                  if m and m.group(1) == major), default=(0, 0, 0))
+    current = tuple(int(n) for n in version.split("."))
+    if current < newest:
+        return "%s, tagged `%s` on `%s` (`%s` stays on the newer %d.%d.%d)" % ((version, tag, sha, moving) + newest)
+    on = ref_sha(gh, moving)
+    if on is None:
+        gh.call("POST", "/git/refs", {"ref": "refs/tags/" + moving, "sha": sha})
+    elif on != sha:
+        gh.call("PATCH", "/git/refs/tags/%s" % urllib.parse.quote(moving, safe=""), {"sha": sha, "force": True})
+    return "%s, tagged `%s` and `%s` on `%s`" % (version, tag, moving, sha)
+
+
 # ---------------------------------------------------------------- a repository whose release is a checked commit
 
 CONTENT_TYPES = {".json": "application/json", ".tgz": "application/gzip", ".gz": "application/gzip",
@@ -537,6 +588,8 @@ def main(argv):
             facts = [(safe_text(label, 80), safe_text(value, 300)) for label, value in facts]
         except (ValueError, TypeError):
             raise Failure("RELEASE_FACTS must be a JSON list of [label, value] pairs")
+        if os.environ.get("ACTION_VERSION") is not None:
+            facts.append(("GitHub Action (github-action)", tag_action(gh, sha, os.environ["ACTION_VERSION"])))
         release, created = repo_release(gh, sha, os.environ.get("RELEASE_INTRO") or "Released commit.", facts,
                                         read_files(sorted(argv[2:])), now_utc())
         report(release, created)
