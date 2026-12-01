@@ -5,6 +5,8 @@
 Each test builds a small repository in a temporary folder and answers the registry URLs from a dict.
 """
 
+import contextlib
+import io
 import json
 import os
 import sys
@@ -86,7 +88,9 @@ class Base(unittest.TestCase):
         out = os.path.join(self.root, "out.txt")
         summ = os.path.join(self.root, "summary.md")
         env = {"PUBLISH_MODE": mode, "GITHUB_OUTPUT": out, "GITHUB_STEP_SUMMARY": summ}
-        code = pp.main(["x", self.root], env, registry, self.sleeps.append)
+        # main prints "::error::…" lines for GitHub; printed from a test they would be logged as errors of the run.
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = pp.main(["x", self.root], env, registry, self.sleeps.append)
         outputs = {}
         if os.path.exists(out):
             for line in open(out, encoding="utf-8").read().splitlines():
