@@ -1,8 +1,7 @@
-# SDK CI, one job per SDK, one for the n8n community node (n8n/), one for the Zapier app (zapier/), one for the Make
-# app (make/) and one for the GitHub Action (github-action/). Tests run against local fake APIs or files only, never a
-# real TaskToHuman host.
+# SDK CI, one job per SDK, one for the n8n community node (n8n/), one for the Zapier app (zapier/) and one for the Make
+# app (make/). Tests run against local fake APIs or files only, never a real TaskToHuman host.
 # Last, on main and only when every package job passed: a GitHub Release of the commit, named YYYYMMDD-xx, with the built
-# packages attached, and the GitHub Action's tags when its version is new (README, "Releases on GitHub").
+# packages attached (README, "Releases on GitHub").
 # Publishing (README, "CI and publishing"): on a push to main, the plan job lists each package whose version is not yet
 # on its registry, and the publish jobs upload those, after every package job passed. A run started by hand on main
 # chooses with the "publish" input. Each publish job waits for its protected environment's approval, if it has a
@@ -26,9 +25,9 @@ on:
   # fixtures or the CI itself. A push to main publishes as "auto" does; a pull request never publishes.
   push:
     branches: [main]
-    paths: ["sdks/**", "n8n/**", "zapier/**", "make/**", "github-action/**", "openapi/**", "fixtures/**", ".github/**"]
+    paths: ["sdks/**", "n8n/**", "zapier/**", "make/**", "openapi/**", "fixtures/**", ".github/**"]
   pull_request:
-    paths: ["sdks/**", "n8n/**", "zapier/**", "make/**", "github-action/**", "openapi/**", "fixtures/**", ".github/**"]
+    paths: ["sdks/**", "n8n/**", "zapier/**", "make/**", "openapi/**", "fixtures/**", ".github/**"]
 
 permissions: {}
 
@@ -334,46 +333,13 @@ jobs:
           overwrite: true
           retention-days: 30
 
-  github-action:
-    # The GitHub Action (github-action/): plain ESM with no dependencies and no build, so nothing is installed. Checks
-    # that it stays so and runs as node24 from index.mjs, then its tests against a local fake API. Nothing is published:
-    # the release job tags it (github-action-v<version>, github-action-v<major>) when its version is new.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux, x64, tasktohuman]
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    defaults:
-      run:
-        working-directory: github-action
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          # The runner runs the action on its own Node.js 24 (action.yml runs.using: node24).
-          node-version: 24.11.0
-          package-manager-cache: false
-
-      - name: No dependencies; action.yml runs index.mjs on node24
-        run: |
-          jq -e '[.dependencies, .devDependencies, .peerDependencies, .optionalDependencies] | all(. == null)' package.json
-          grep -qxF '  using: node24' action.yml
-          grep -qxF '  main: index.mjs' action.yml
-
-      - name: Test
-        run: node --test --test-reporter=spec "test/*.test.mjs"
-
   # One GitHub Release per commit of main that passed every package job above (README, "Releases on GitHub"): the tag
   # YYYYMMDD-xx on this commit, notes with the SDK versions and the commits since the previous release, and the
   # packages the jobs built. This job publishes nothing to npm or PyPI. A commit that already has its release gets no
-  # second one (a re-run is safe). When github-action/package.json's version has no tag yet, it tags this commit
-  # github-action-v<version> and moves github-action-v<major> to it (pre-releases are never tagged).
+  # second one (a re-run is safe).
   release:
     name: GitHub release
-    needs: [sdk-typescript, sdk-python, n8n-node, zapier-app, make-app, github-action]
+    needs: [sdk-typescript, sdk-python, n8n-node, zapier-app, make-app]
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, linux, x64, tasktohuman]
     timeout-minutes: 10
@@ -381,7 +347,7 @@ jobs:
       group: github-release
       cancel-in-progress: false
     permissions:
-      contents: write # create the release and its tag, attach the packages, tag the GitHub Action
+      contents: write # create the release and its tag, attach the packages
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -409,8 +375,6 @@ jobs:
             --arg make "$(jq -r .version make/package.json)" \
             '[["TypeScript SDK (@tasktohuman/sdk)", $ts], ["Python SDK (tasktohuman)", $py], ["n8n node (n8n-nodes-tasktohuman)", $n8n], ["Zapier app (not published by this release)", $zapier], ["Make app (not uploaded by this release)", $make], ["Licence", "Apache-2.0 (SDKs), MIT (n8n node, Zapier app, Make app)"]]')"
           export RELEASE_FACTS
-          ACTION_VERSION="$(jq -r .version github-action/package.json)"
-          export ACTION_VERSION
           python3 -I -B .github/scripts/github_release.py repo "$RUNNER_TEMP"/packages/*
 
   # Which packages this run publishes (README, "CI and publishing"), from .github/scripts/publish_plan.py: on a push
@@ -451,7 +415,7 @@ jobs:
   # either way.
   publish-npm:
     name: Publish to npm
-    needs: [sdk-typescript, sdk-python, n8n-node, zapier-app, make-app, github-action, plan]
+    needs: [sdk-typescript, sdk-python, n8n-node, zapier-app, make-app, plan]
     if: >-
       github.repository == 'MobiusApps/tasktohuman-integrations' && github.ref == 'refs/heads/main'
       && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -497,7 +461,7 @@ jobs:
   # fallback.
   publish-pypi:
     name: Publish to PyPI
-    needs: [sdk-typescript, sdk-python, n8n-node, zapier-app, make-app, github-action, plan]
+    needs: [sdk-typescript, sdk-python, n8n-node, zapier-app, make-app, plan]
     if: >-
       github.repository == 'MobiusApps/tasktohuman-integrations' && github.ref == 'refs/heads/main'
       && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -530,7 +494,7 @@ jobs:
   # Afterwards, n8n's own scanner checks the published package in scan-n8n, a job without the OIDC token.
   publish-n8n:
     name: Publish the n8n node to npm
-    needs: [sdk-typescript, sdk-python, n8n-node, zapier-app, make-app, github-action, plan]
+    needs: [sdk-typescript, sdk-python, n8n-node, zapier-app, make-app, plan]
     if: >-
       github.repository == 'MobiusApps/tasktohuman-integrations' && github.ref == 'refs/heads/main'
       && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')

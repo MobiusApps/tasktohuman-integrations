@@ -37,7 +37,6 @@ class FakeGitHub(core.GitHub):
     def __init__(self):
         super().__init__("token-never-sent", "owner/repo")
         self.releases, self.tags, self.artifacts = [], [], []
-        self.tag_shas = {}  # tags made through /git/refs (the GitHub Action's), name -> commit
         self.compare, self.files, self.commits, self.runs, self.jobs = {}, {}, {}, {}, {}
         self.conflicts = []  # names another release takes between the listing and the publishing (answered 422 once)
         self.fail_upload = None  # a file name whose upload fails once
@@ -110,24 +109,7 @@ class FakeGitHub(core.GitHub):
             return 204, None
         if route.startswith("/git/matching-refs/tags/"):
             prefix = route.rsplit("/", 1)[1]
-            return 200, [{"ref": "refs/tags/" + t} for t in self.tags + sorted(self.tag_shas) if t.startswith(prefix)]
-        match = re.fullmatch(r"/git/refs?/tags/(.+)", route)
-        if match and method == "GET":
-            name = urllib.parse.unquote(match.group(1))
-            if name not in self.tag_shas:
-                return self._refuse(404, {"message": "Not Found"}, tolerate)
-            return 200, {"ref": "refs/tags/" + name, "object": {"sha": self.tag_shas[name], "type": "commit"}}
-        if match and method == "PATCH":
-            name = urllib.parse.unquote(match.group(1))
-            assert name in self.tag_shas and body["force"] is True, (name, body)
-            self.tag_shas[name] = body["sha"]
-            return 200, {}
-        if (method, route) == ("POST", "/git/refs"):
-            name = body["ref"].replace("refs/tags/", "", 1)
-            if name in self.tag_shas:
-                return self._refuse(422, {"message": "Reference already exists"}, tolerate)
-            self.tag_shas[name] = body["sha"]
-            return 201, {}
+            return 200, [{"ref": "refs/tags/" + t} for t in self.tags if t.startswith(prefix)]
         if route.startswith("/compare/"):
             found = self.compare.get(route[len("/compare/"):])
             if not found:
@@ -477,92 +459,6 @@ class NotesTest(unittest.TestCase):
             core.file_at(self.gh, "deploy-files.version", SHA)
 
 
-class ActionTagTest(unittest.TestCase):
-    """The GitHub Action's tags: github-action-v<version> when the version is new, github-action-v<major> moved to it
-    when it is the newest of its major. The workflow runs this only after every package job passed (WorkflowTest)."""
-    OLD = "b" * 40
-
-    def setUp(self):
-        self.gh = FakeGitHub()
-
-    def test_a_new_version_is_tagged_and_the_major_follows(self):
-        line = core.tag_action(self.gh, SHA, "1.0.0")
-        self.assertEqual(self.gh.tag_shas, {"github-action-v1.0.0": SHA, "github-action-v1": SHA})
-        self.assertEqual(line, "1.0.0, tagged `github-action-v1.0.0` and `github-action-v1` on `%s`" % SHA)
-        self.gh.writes.clear()
-        self.assertEqual(core.tag_action(self.gh, SHA, "1.0.0"), line)  # asked again: nothing to do
-        self.assertEqual(self.gh.writes, [])
-
-    def test_the_next_version_moves_the_major(self):
-        self.gh.tag_shas = {"github-action-v1.0.0": self.OLD, "github-action-v1": self.OLD}
-        core.tag_action(self.gh, SHA, "1.1.0")
-        self.assertEqual(self.gh.tag_shas, {"github-action-v1.0.0": self.OLD, "github-action-v1.1.0": SHA,
-                                            "github-action-v1": SHA})
-        self.assertEqual(self.gh.writes, [("POST", "/git/refs"), ("PATCH", "/git/refs/tags/github-action-v1")])
-
-    def test_a_version_not_raised_changes_nothing(self):
-        self.gh.tag_shas = {"github-action-v1.0.0": self.OLD, "github-action-v1": self.OLD}
-        line = core.tag_action(self.gh, SHA, "1.0.0")
-        self.assertEqual(self.gh.writes, [])
-        self.assertIn("is on an earlier commit", line)
-
-    def test_a_pre_release_is_never_tagged(self):
-        for version in ("1.1.0-rc.1", "1.1", "", "v1.1.0"):
-            self.assertIn("not tagged", core.tag_action(self.gh, SHA, version))
-        self.assertEqual((self.gh.writes, self.gh.tag_shas), ([], {}))
-
-    def test_an_older_version_of_the_major_leaves_the_major_on_the_newest(self):
-        self.gh.tag_shas = {"github-action-v1.1.0": self.OLD, "github-action-v1": self.OLD,
-                            "github-action-v1.0.10": self.OLD}
-        line = core.tag_action(self.gh, SHA, "1.0.11")
-        self.assertEqual((self.gh.tag_shas["github-action-v1.0.11"], self.gh.tag_shas["github-action-v1"]),
-                         (SHA, self.OLD))
-        self.assertIn("stays on the newer 1.1.0", line)
-
-    def test_a_new_major_gets_its_own_moving_tag(self):
-        self.gh.tag_shas = {"github-action-v1.4.0": self.OLD, "github-action-v1": self.OLD,
-                            "github-action-v10.0.0": self.OLD}  # another major's tags never count
-        core.tag_action(self.gh, SHA, "2.0.0")
-        self.assertEqual((self.gh.tag_shas["github-action-v2"], self.gh.tag_shas["github-action-v1"]), (SHA, self.OLD))
-
-    def test_not_a_commit(self):
-        with self.assertRaises(core.Failure):
-            core.tag_action(self.gh, "main", "1.0.0")
-
-
-class WorkflowTest(unittest.TestCase):
-    """sdk-ci.yml's release job (the only caller of tag_action) needs every package job, so nothing is tagged unless
-    they all passed; and it passes the action's version."""
-
-    def test_the_release_job_needs_every_package_job(self):
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "workflows", "sdk-ci.yml")
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
-        jobs = re.findall(r"^  ([a-z0-9-]+):$", text.split("\njobs:\n", 1)[1], re.M)
-        packages = {j for j in jobs if j not in ("release", "plan", "scan-n8n") and not j.startswith("publish-")}
-        self.assertIn("github-action", packages)
-        release = re.split(r"\n  (?! )", text.split("\n  release:\n", 1)[1], 1)[0]
-        needs = re.search(r"^    needs: \[(.*)\]$", release, re.M).group(1)
-        self.assertEqual({n.strip() for n in needs.split(",")}, packages)
-        self.assertIn("ACTION_VERSION", release)
-        self.assertIn("github-action/package.json", release)
-
-    def test_the_notes_name_the_action_and_its_tags(self):
-        gh = FakeGitHub()
-        old_env, old_from_env = dict(os.environ), core.from_env
-        try:
-            core.from_env = lambda: (gh, SHA)
-            os.environ.update(RELEASE_INTRO="Packages.", RELEASE_FACTS="[]", ACTION_VERSION="1.0.0")
-            os.environ.pop("GITHUB_STEP_SUMMARY", None)
-            self.assertEqual(core.main(["x", "repo"]), 0)
-        finally:
-            os.environ.clear()
-            os.environ.update(old_env)
-            core.from_env = old_from_env
-        self.assertIn("| GitHub Action (github-action) | 1.0.0, tagged `github-action-v1.0.0` and `github-action-v1` on `%s` |"
-                      % SHA, gh.releases[0]["body"])
-
-
 class Response(io.BytesIO):
     status = 200
 
@@ -617,7 +513,6 @@ class CommandAndTransportTest(unittest.TestCase):
         self.assertEqual([a["name"] for a in gh.releases[0]["assets"]],
                          ["tasktohuman-0.1.0.tar.gz", "tasktohuman-sdk-0.1.0.tgz"])
         self.assertIn("| Python SDK (tasktohuman) | 0.1.0 |", gh.releases[0]["body"])
-        self.assertEqual(gh.tag_shas, {})  # no ACTION_VERSION: no tags
         self.assertIn("Created GitHub release [20", summary)
         self.assertIn("Nothing to do: this was already released as GitHub release [20", summary)
         os.environ["RELEASE_FACTS"] = "{not json"
