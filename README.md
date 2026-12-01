@@ -104,7 +104,7 @@ Call. Modules, tests and what only Make can prove: [make/README.md](make/README.
 
 | Action | Repository | Status |
 | --- | --- | --- |
-| TaskToHuman GitHub Action | [MobiusApps/tasktohuman-action](https://github.com/MobiusApps/tasktohuman-action) | 1.0.0; `uses: MobiusApps/tasktohuman-action@<full commit SHA> # v1.0.0` |
+| TaskToHuman GitHub Action | [MobiusApps/tasktohuman-action](https://github.com/MobiusApps/tasktohuman-action); [GitHub Marketplace](https://github.com/marketplace/actions/tasktohuman) | 1.0.0; `uses: MobiusApps/tasktohuman-action@<full commit SHA> # v1.0.0` |
 
 Creates a task from any GitHub Actions workflow (approvals, data entry, reviews) and outputs its id and link;
 optionally waits for the decision, and can withdraw the task type's older open tasks first. It now lives in its own
