@@ -2,7 +2,8 @@
 
 ## 1.0.0 (unreleased)
 
-- Authentication: API key (`tth_live_…` or `tth_test_…`), tested with `GET /v1/me`; the connection label names the
+- Authentication: sign in to TaskToHuman (OAuth 2 with PKCE) and choose the workspace and Test or Live; Zapier
+  refreshes the access token after a 401 and retries. Tested with `GET /v1/me`; the connection label names the
   workspace and Test or Live.
 - Trigger **Task Finished** (polling): task type, outcome and automatic-outcome filters; de-duplicated on task ID and
   finish time.

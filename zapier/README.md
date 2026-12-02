@@ -16,13 +16,32 @@ Status: 1.0.0, not available in Zapier yet. Not published to npm (`"private": tr
 
 ## Connecting
 
-The connection asks for one **API Key**: a `tth_live_…` or `tth_test_…` key from TaskToHuman → Developers → API keys.
-Create one key just for Zapier so you can revoke it alone. Start with a test key: its tasks notify only you and end
-quickly. The connection's label shows the workspace and whether the key is a test or a live key, for example
-`Shop · Test`; every task the app returns carries `test: true` or `false`.
+The connection signs in to TaskToHuman (OAuth 2 with PKCE): Zapier opens TaskToHuman's consent page, where you choose
+the workspace and **Test** or **Live** and allow Zapier. Start with Test: its tasks notify only you and end quickly.
+Allowing a connection needs the right to manage API keys in that workspace. The connection's label shows the workspace
+and the mode, for example `Shop · Test`; every task the app returns carries `test: true` or `false`. Each sign-in is
+its own connection; revoke one in TaskToHuman → Developers → Connected apps.
 
-The key is kept by Zapier in a password field (hidden on entry, censored in Zapier's logs). This app sends it only as
-the `Authorization` header to `https://api.tasktohuman.com`, never in a URL, a log line or an error message.
+Zapier keeps the access token (15 minutes) and the refresh token. This app sends the access token only as the
+`Authorization` header to `https://api.tasktohuman.com/v1`, never in a URL, a log line or an error message; when an
+answer is 401, Zapier refreshes the token and retries the call (`autoRefresh`). Token requests go form-encoded to
+`/api/auth/oauth/token` with the app's client id and secret in the body.
+
+### Owner setup (once per Zapier app version)
+
+The client secret is TaskToHuman's `oauth_zapier` secret (admin → Secrets). Set it in Zapier's environment with a
+hidden paste, so it never lands on disk or in the shell history:
+
+```sh
+cd zapier
+npx zapier-platform push
+read -rs S && npx zapier-platform env:set 1.0.0 CLIENT_ID=zapier "CLIENT_SECRET=$S"; unset S
+npx zapier-platform describe   # shows the OAuth redirect URI
+```
+
+Copy the redirect URI that `describe` shows into TaskToHuman admin → Settings → "Zapier redirect addresses"
+(`connectors.zapier_redirect_uris`). The URI changes when Zapier publishes the app: add the new line and keep the old
+one until the published version is live.
 
 ## Acting on a decision
 
@@ -73,8 +92,9 @@ npm run validate     # zapier-platform validate --without-style: Zapier's schema
 ```
 
 `TTH_BASE_URL` (for example `http://127.0.0.1:5080`) points the app at another API for tests and local
-`zapier-platform invoke` runs; http is accepted only for `127.0.0.1`, `localhost` and `*.localhost`. Never set it on
-the published app with `env:set`.
+`zapier-platform invoke` runs; http is accepted only for `127.0.0.1`, `localhost` and `*.localhost`. `TTH_APP_URL` does
+the same for the web app with the consent page (default: the base URL with `api.` replaced by `app.`). Never set
+either on the published app with `env:set`.
 
 `zapier-platform-core` 19.3.0 is the only runtime dependency (Zapier bundles `node_modules`); the CLI is a dev
 dependency, pinned exactly. Never install versions 18.0.2, 18.0.3 or 18.0.4 of any `zapier-platform-*` package (a
@@ -92,7 +112,9 @@ These are checked only by an acceptance run in Zapier itself, not by the tests:
   with the right type; without it, values are sent as Zapier passes them and the API names a field it refuses);
 - what Zapier does with an error thrown in `performResume` (the app throws when the task is not finished yet), and
   what it answers to a second callback on a step that already resumed;
-- whether Zapier's check T001 needs a live run of Create Task and Wait for Decision.
+- whether Zapier's check T001 needs a live run of Create Task and Wait for Decision;
+- the sign-in itself: that Zapier's PKCE uses S256 (TaskToHuman accepts only S256), and that a refresh refused with
+  `invalid_grant` makes Zapier ask the user to reconnect.
 
 ## Licence
 

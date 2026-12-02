@@ -101,7 +101,7 @@ test('performResume ignores the posted body and re-reads the task with the conne
     );
     assert.deepEqual(result, { ...resolved, replayed: false, callback_received: true });
     assert.deepEqual(api.requests.map((request) => `${request.method} ${request.path}`), [`GET /v1/tasks/${created.id}`]);
-    assert.match(api.requests[0].headers.authorization, /^Bearer tth_test_/);
+    assert.match(api.requests[0].headers.authorization, /^Bearer test-access-token$/);
   });
 });
 

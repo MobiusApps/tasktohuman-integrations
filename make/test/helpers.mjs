@@ -82,12 +82,20 @@ export const readText = (...parts) => readFileSync(join(MAKE_DIR, ...parts), 'ut
 /** Module type ids used by Make's API (`typeId`). */
 export const TYPE = { trigger: 1, action: 4, search: 9, instant: 10, universal: 12 };
 
-/** Every request definition of the app: module and RPC `api` and the connection check (a polling trigger's `epoch`
+/** The OAuth 2 sections of the connection that call TaskToHuman's OAuth endpoints (not the public API). */
+export const OAUTH_SECTIONS = ['token', 'refresh', 'invalidate'];
+
+/** Every request definition of the app: module and RPC `api` and the connection's `info` check (a polling trigger's `epoch`
  * only overrides its trigger's request, so the contract test checks it with that request). */
 export function requests(app) {
 	const list = [];
 	for (const c of app.components) {
 		if (c.kind === 'webhooks' || !c.api) continue;
+		if (c.kind === 'connections') {
+			// An OAuth 2 connection: only `info` (GET /v1/me) calls the public API; its other sections are the OAuth flow.
+			list.push({ where: `connections/${c.name}/api.info`, component: c, request: c.api.info });
+			continue;
+		}
 		for (const [i, r] of (Array.isArray(c.api) ? c.api : [c.api]).entries()) list.push({ where: `${c.kind}/${c.name}/api${Array.isArray(c.api) ? `[${i}]` : ''}`, component: c, request: r });
 	}
 	return list;

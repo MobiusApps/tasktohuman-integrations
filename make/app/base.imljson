@@ -1,7 +1,7 @@
 {
   "baseUrl": "https://api.tasktohuman.com",
   "headers": {
-    "authorization": "Bearer {{connection.apiKey}}",
+    "authorization": "Bearer {{connection.accessToken}}",
     "accept": "application/json",
     "accept-language": "en",
     "user-agent": "tasktohuman-make/1.0.0"
@@ -15,7 +15,7 @@
       },
       "401": {
         "type": "InvalidAccessTokenError",
-        "message": "[401] TaskToHuman refused the API key. Reconnect with a key that is still active."
+        "message": "[401] TaskToHuman refused the connection. Reconnect it by signing in again."
       },
       "402": {
         "type": "InvalidConfigurationError",
@@ -27,7 +27,7 @@
       },
       "404": {
         "type": "DataError",
-        "message": "[404] Not found in this workspace and mode (a test key sees only test tasks)."
+        "message": "[404] Not found in this workspace and mode (a test connection sees only test tasks)."
       },
       "409": {
         "type": "DuplicateDataError",

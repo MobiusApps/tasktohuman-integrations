@@ -9,11 +9,21 @@ import App from '../dist/index.js';
 export { App };
 export const appTester = zapier.createAppTester(App);
 
-/** A fake key in the fixtures' style; tests assert it never shows up in a message. */
-export const API_KEY = 'tth_test_FAKEzapierKEYfakeKEYfakeKEYfakeKEY12';
+/** Obviously fake tokens of a signed-in connection; tests assert they never show up in a message. */
+export const ACCESS_TOKEN = 'test-access-token';
+export const REFRESH_TOKEN = 'test-refresh-token';
 
-/** The bundle every call gets: the connection's key, plus whatever the test adds. */
-export const bundle = (extra = {}) => ({ authData: { apiKey: API_KEY }, inputData: {}, meta: {}, ...extra });
+/** The app's client credentials as `zapier-platform env:set` would provide them (fakes). */
+process.env.CLIENT_ID = 'zapier';
+process.env.CLIENT_SECRET = 'test-secret';
+
+/** The bundle every call gets: the connection's tokens, plus whatever the test adds. */
+export const bundle = (extra = {}) => ({
+  authData: { access_token: ACCESS_TOKEN, refresh_token: REFRESH_TOKEN },
+  inputData: {},
+  meta: {},
+  ...extra,
+});
 
 export const repoFile = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 
@@ -42,12 +52,14 @@ export async function fakeApi(handler) {
     for await (const chunk of req) chunks.push(chunk);
     const url = new URL(req.url, 'http://127.0.0.1');
     const text = Buffer.concat(chunks).toString('utf8');
+    const form = (req.headers['content-type'] ?? '').startsWith('application/x-www-form-urlencoded');
     const recorded = {
       method: req.method,
       path: url.pathname,
       query: Object.fromEntries(url.searchParams),
       headers: req.headers,
-      body: text ? JSON.parse(text) : undefined,
+      body: !text ? undefined : form ? Object.fromEntries(new URLSearchParams(text)) : JSON.parse(text),
+      text,
     };
     const index = requests.push(recorded) - 1;
     const reply = (await handler(recorded, index)) ?? json(500, { title: 'No route in the fake API', status: 500 });

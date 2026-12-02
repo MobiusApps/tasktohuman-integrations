@@ -8,9 +8,11 @@ create the component (label, type, the connection or webhook it uses) and are ne
 | File | Make component and section |
 | --- | --- |
 | `metadata.json` | the app: name, label, version (Make's major version), `versionFull` (ours), theme colour, language, audience |
-| `base.imljson` | Base: base URL, headers (the API key), error handling, log sanitizing; inherited by modules and RPCs |
-| `connections/tasktohuman/api.json` | the connection's Communication (the key check; does not inherit Base) |
-| `connections/tasktohuman/parameters.json` | the connection's Parameters (the API key, a password field) |
+| `base.imljson` | Base: base URL, headers (the connection's access token), error handling, log sanitizing; inherited by modules and RPCs |
+| `metadata.json` of the connection | its type `oauth` (OAuth 2) and label |
+| `connections/tasktohuman/api.json` | the connection's Communication, an OAuth 2 flow: `authorize` (consent page, PKCE S256 with the verifier in `temp`), `token`, `info` (`GET /v1/me`, the label), `refresh` (2 minutes before the access token expires), `invalidate` (revoke); does not inherit Base |
+| `connections/tasktohuman/parameters.json` | the connection's Parameters: none (the user signs in) |
+| connection Common data (not a file) | `clientId` and `clientSecret`, set by `../scripts/upload.mjs --set-common` with a hidden paste; never in this repository |
 | `webhooks/taskFinished/api.json` | the webhook's Communication (what Make does with a posted request) |
 | `webhooks/taskFinished/parameters.json` | the webhook's Parameters (here only the setup instructions banner) |
 | `rpcs/<name>/api.json`, `parameters.json` | an RPC's Communication and Parameters |

@@ -1,46 +1,97 @@
-// Security: the API key is sanitized in Make's logs wherever it is sent and never reaches an output, label, message
-// or URL; no real key in the repository; the instant trigger never trusts a posted body.
+// Security: the OAuth tokens and the client secret are sanitized in Make's logs wherever they are sent and never reach
+// an output, label, message or URL; no real key in the repository; the instant trigger never trusts a posted body.
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { test } from 'node:test';
-import { MAKE_DIR, TYPE, expressions, fixture, loadApp, requests, strings } from './helpers.mjs';
+import { MAKE_DIR, OAUTH_SECTIONS, TYPE, expressions, fixture, loadApp, requests, strings } from './helpers.mjs';
 
 const app = loadApp();
-const KEY_REF = /\b(?:connection|parameters|data)\.apiKey\b/;
+const TOKEN_REF = /\b(?:connection|data|parameters)\.(?:accessToken|refreshToken|apiKey)\b/;
+const SECRET_REF = /\bcommon\.clientSecret\b/;
+const connection = () => app.get('connections', 'tasktohuman').api;
 
-/** Headers that carry the key, per request owner (base or connection), must be listed in that owner's log.sanitize. */
-test('log.sanitize covers the authorization header in the base and in the connection (Make applies neither to the other)', () => {
-	const owners = [['base', app.base], ['connection', app.get('connections', 'tasktohuman').api]];
-	for (const [name, owner] of owners) {
+/** Every place (component/section path) where a string matches `ref`, in the base and every component file. */
+function placesOf(ref) {
+	const places = [];
+	for (const [path, value] of strings(app.base)) if (ref.test(value)) places.push(`base ${path}`);
+	for (const c of app.components) {
+		for (const s of ['api', 'parameters', 'expect', 'interface', 'samples', 'epoch', 'meta']) {
+			for (const [path, value] of strings(c[s] ?? null)) if (ref.test(value)) places.push(`${c.kind}/${c.name}/${s === 'meta' ? 'metadata' : s} ${path}`);
+		}
+	}
+	return places.sort();
+}
+
+test('log.sanitize covers the bearer header in the base and the connection check, and every OAuth secret in the flow', () => {
+	for (const [name, owner] of [['base', app.base], ['connection info', connection().info]]) {
 		const sanitize = owner.log?.sanitize ?? [];
 		assert.ok(sanitize.includes('request.headers.authorization'), `${name}: request.headers.authorization`);
 		for (const [header, value] of Object.entries(owner.headers ?? {})) {
-			if (KEY_REF.test(value)) assert.ok(sanitize.includes(`request.headers.${header}`), `${name}: the header "${header}" carries the key and must be sanitized under exactly that name`);
+			if (TOKEN_REF.test(value)) assert.ok(sanitize.includes(`request.headers.${header}`), `${name}: the header "${header}" carries the token and must be sanitized under exactly that name`);
+		}
+	}
+	const expected = {
+		token: ['request.body.code', 'request.body.code_verifier', 'request.body.client_secret', 'response.body.access_token', 'response.body.refresh_token'],
+		refresh: ['request.body.refresh_token', 'request.body.client_secret', 'response.body.access_token', 'response.body.refresh_token'],
+		invalidate: ['request.body.token', 'request.body.client_secret'],
+	};
+	for (const section of OAUTH_SECTIONS) {
+		const sanitize = connection()[section].log?.sanitize ?? [];
+		for (const entry of expected[section]) assert.ok(sanitize.includes(entry), `${section}: ${entry} must be sanitized`);
+		for (const [field, value] of Object.entries(connection()[section].body ?? {})) {
+			if (TOKEN_REF.test(value) || SECRET_REF.test(value) || /temp\.code/.test(value)) assert.ok(sanitize.includes(`request.body.${field}`), `${section}: body.${field} carries a secret`);
 		}
 	}
 });
 
-test('the key is sent only in the authorization header of the base and the connection check', () => {
-	const allowed = new Set(['base headers.authorization', 'connections/tasktohuman/api headers.authorization']);
-	const places = [];
-	for (const [path, value] of strings(app.base)) if (KEY_REF.test(value)) places.push(`base ${path}`);
-	for (const c of app.components) {
-		for (const s of ['api', 'parameters', 'expect', 'interface', 'samples', 'epoch', 'meta']) {
-			for (const [path, value] of strings(c[s] ?? null)) if (KEY_REF.test(value)) places.push(`${c.kind}/${c.name}/${s === 'meta' ? 'metadata' : s} ${path}`);
+test('the access token is sent only as the bearer header of the base and the connection check', () => {
+	assert.deepEqual(placesOf(/\b(?:connection|data)\.accessToken\b/), ['base headers.authorization', 'connections/tasktohuman/api info.headers.authorization']);
+	assert.equal(app.base.headers.authorization, 'Bearer {{connection.accessToken}}');
+	assert.equal(connection().info.headers.authorization, 'Bearer {{connection.accessToken}}');
+	assert.deepEqual(placesOf(/\bapiKey\b/), [], 'no API key left anywhere');
+});
+
+test('the refresh token goes only to the token and revoke endpoints; the client secret only in token, refresh and invalidate', () => {
+	assert.deepEqual(placesOf(/\b(?:connection|data)\.refreshToken\b/), [
+		'connections/tasktohuman/api invalidate.body.token',
+		'connections/tasktohuman/api refresh.body.refresh_token',
+		'connections/tasktohuman/api refresh.response.data.refreshToken',
+	]);
+	assert.deepEqual(placesOf(SECRET_REF), [
+		'connections/tasktohuman/api invalidate.body.client_secret',
+		'connections/tasktohuman/api refresh.body.client_secret',
+		'connections/tasktohuman/api token.body.client_secret',
+	]);
+	for (const section of OAUTH_SECTIONS) {
+		const { url, type, method } = connection()[section];
+		assert.match(url, /^https:\/\/api\.tasktohuman\.com\/api\/auth\/oauth\/(token|revoke)$/, section);
+		assert.equal(method, 'POST', section);
+		assert.equal(type, 'urlencoded', `${section}: form-encoded, the secret in the body (client_secret_post)`);
+		assert.equal(connection()[section].qs, undefined, `${section}: nothing in the query string`);
+		assert.equal(connection()[section].headers?.authorization, undefined, `${section}: no bearer on the OAuth endpoints`);
+	}
+});
+
+test('no secret or token literal in the connection: only IML references and fixed values', () => {
+	const api = connection();
+	for (const section of ['token', 'refresh', 'invalidate']) {
+		for (const [field, value] of Object.entries(api[section].body)) {
+			if (/secret|token|code|client_id/.test(field) && field !== 'grant_type') assert.match(value, /^\{\{[^}]+\}\}$/, `${section}.body.${field} must be an IML reference`);
 		}
 	}
-	assert.deepEqual(places.filter((p) => !allowed.has(p)), [], 'the key appears where it could reach an output, URL, label or message');
-	assert.equal(app.base.headers.authorization, 'Bearer {{connection.apiKey}}');
-	assert.equal(app.get('connections', 'tasktohuman').api.headers.authorization, 'Bearer {{parameters.apiKey}}');
+	assert.equal(api.authorize.qs.client_id, '{{common.clientId}}');
+	assert.deepEqual(app.get('connections', 'tasktohuman').parameters, [], 'no parameters: the user signs in');
 });
 
 test('the connection label and stored data hold the workspace name and mode only', () => {
-	const { metadata, data } = app.get('connections', 'tasktohuman').api.response;
+	const { metadata, data, uid } = connection().info.response;
 	assert.equal(metadata.value, "{{body.workspace.name}} · {{if(body.key.mode === 'test', 'Test', 'Live')}}");
 	assert.ok(metadata.value.length <= 512);
 	assert.doesNotMatch(metadata.value, /prefix|key\.id/, 'no key prefix or long id in the label');
-	assert.deepEqual(data, { mode: '{{body.key.mode}}' });
+	assert.equal(data, undefined, 'info stores nothing beside the tokens the token section keeps');
+	assert.equal(uid, '{{body.key.id}}');
+	assert.deepEqual(Object.keys(connection().token.response.data).sort(), ['accessToken', 'expires', 'refreshToken']);
 });
 
 test('no absolute URL outside the base and the connection check', () => {
@@ -82,9 +133,10 @@ test('error messages show the API\'s title and code, never a request header or t
 	};
 	collect('base', app.base.response.error);
 	for (const { where, request } of requests(app)) collect(where, request.response?.error);
-	assert.ok(messages.length >= 3);
+	for (const section of OAUTH_SECTIONS) collect(`connections/tasktohuman/api.${section}`, app.get('connections', 'tasktohuman').api[section].response?.error);
+	assert.ok(messages.length >= 5);
 	for (const [where, message] of messages) {
-		assert.doesNotMatch(message, /headers|apiKey|authorization|request\./i, `${where}: ${message}`);
+		assert.doesNotMatch(message, /headers|apiKey|accessToken|refreshToken|common\.|authorization|request\./i, `${where}: ${message}`);
 		assert.doesNotMatch(message, /tth_/, where);
 	}
 });

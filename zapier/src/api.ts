@@ -1,5 +1,5 @@
 // One request helper over z.request, the base URL rule and the one place that turns a refused request into the
-// right Zapier error. Messages are built from the parsed problem fields only: never the key, headers or the request.
+// right Zapier error. Messages are built from the parsed problem fields only: never a token, headers or the request.
 import { createRequire } from 'node:module';
 import type { Bundle, HttpRequestOptions, ZObject } from 'zapier-platform-core';
 
@@ -29,30 +29,48 @@ export interface Page<T> {
 export const FINAL_STATES = ['resolved', 'expired', 'cancelled'];
 
 /**
- * The API's base URL: https://api.tasktohuman.com, or TTH_BASE_URL when set (tests and local runs only; never set
- * on the published app). http is allowed only for 127.0.0.1, localhost and *.localhost.
+ * A plain https address from an environment variable (tests and local runs only; never set on the published app),
+ * or `fallback` when it is empty. http is allowed only for 127.0.0.1, localhost and *.localhost.
  */
-export function baseUrl(): string {
-  const raw = (process.env.TTH_BASE_URL ?? '').trim();
-  if (raw === '') return DEFAULT_BASE_URL;
+function plainUrl(name: string, fallback: string, example: string): string {
+  const raw = (process.env[name] ?? '').trim();
+  if (raw === '') return fallback;
   let parsed: URL;
   try {
     parsed = new URL(raw);
   } catch {
-    throw new Error('TTH_BASE_URL is not a web address.');
+    throw new Error(`${name} is not a web address.`);
   }
   const host = parsed.hostname;
   const local = host === '127.0.0.1' || host === 'localhost' || host.endsWith('.localhost');
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && local)) {
-    throw new Error('TTH_BASE_URL must start with https:// (http only for localhost).');
+    throw new Error(`${name} must start with https:// (http only for localhost).`);
   }
   if (parsed.username || parsed.password || parsed.search || parsed.hash || parsed.pathname.replace(/\/+$/, '') !== '') {
-    throw new Error('TTH_BASE_URL must be a plain address, like https://api.tasktohuman.com.');
+    throw new Error(`${name} must be a plain address, like ${example}.`);
   }
   return `${parsed.protocol}//${parsed.host}`;
 }
 
-/** beforeRequest: the key and the fixed headers, only on requests to the API's own base URL. */
+/** The API's base URL: https://api.tasktohuman.com, or TTH_BASE_URL when set. */
+export function baseUrl(): string {
+  return plainUrl('TTH_BASE_URL', DEFAULT_BASE_URL, DEFAULT_BASE_URL);
+}
+
+/**
+ * The web app's address, where the sign-in and consent page live: TTH_APP_URL when set (same rules as TTH_BASE_URL),
+ * otherwise the base URL with a leading `api.` replaced by `app.` (https://app.tasktohuman.com).
+ */
+export function appUrl(): string {
+  const base = new URL(baseUrl());
+  if (base.hostname.startsWith('api.')) base.hostname = `app.${base.hostname.slice(4)}`;
+  return plainUrl('TTH_APP_URL', `${base.protocol}//${base.host}`, 'https://app.tasktohuman.com');
+}
+
+/** The OAuth endpoints: they authenticate the client in the form body and never get the access token. */
+const OAUTH_PATH = '/api/auth/oauth/';
+
+/** beforeRequest: the access token and the fixed headers, only on requests to the API's own base URL. */
 export function addHeaders(request: HttpRequestOptions & { url: string }, _z: ZObject, bundle: Bundle) {
   if (request.url === baseUrl() || request.url.startsWith(`${baseUrl()}/`)) {
     // Zapier's request defaults carry a lower-case user-agent: drop any spelling of the headers set here first.
@@ -64,8 +82,8 @@ export function addHeaders(request: HttpRequestOptions & { url: string }, _z: ZO
       'Accept-Language': 'en',
       'User-Agent': USER_AGENT,
     };
-    const key = (bundle.authData?.apiKey ?? '').trim();
-    if (key !== '') request.headers.Authorization = `Bearer ${key}`;
+    const token = String(bundle.authData?.access_token ?? '').trim();
+    if (token !== '' && !request.url.startsWith(`${baseUrl()}${OAUTH_PATH}`)) request.headers.Authorization = `Bearer ${token}`;
   }
   return request;
 }
@@ -149,7 +167,8 @@ export function failure(z: ZObject, response: RawResponse): Error {
       return new z.errors.HaltedError(withCode(fields.length > 0 ? `${head} ${fields.join('; ')}` : head));
     }
     case 401:
-      return new z.errors.ExpiredAuthError('TaskToHuman refused the API key. Reconnect with a key that is still active.');
+      // Zapier refreshes the access token and retries the call (autoRefresh); a refused refresh asks to reconnect.
+      return new z.errors.RefreshAuthError('TaskToHuman refused the access token: Zapier refreshes the connection and tries again.');
     case 402: {
       const reason = text(problem.reason);
       if (code === 'not_enough_credits') return new z.errors.HaltedError(withCode(notEnoughCredits(problem, reason)));
@@ -165,12 +184,12 @@ export function failure(z: ZObject, response: RawResponse): Error {
         );
       }
       if (code === 'workspace_inactive') {
-        return new z.errors.HaltedError(withCode("This API key's workspace is inactive. Reactivate it in TaskToHuman."));
+        return new z.errors.HaltedError(withCode("This connection's workspace is inactive. Reactivate it in TaskToHuman."));
       }
       return new z.errors.HaltedError(withCode(title ?? "Your organization can't do this right now. Check its status in TaskToHuman."));
     }
     case 404:
-      return new z.errors.HaltedError('Not found in this workspace and mode (a test key sees only test tasks).');
+      return new z.errors.HaltedError('Not found in this workspace and mode (a test connection sees only test tasks).');
     case 409:
       if (code === 'idempotency_conflict') {
         return new z.errors.HaltedError('This Idempotency Key was used with different values. Use a new key, or send the same values again.');
@@ -184,7 +203,7 @@ export function failure(z: ZObject, response: RawResponse): Error {
     case 429: {
       const seconds = Number.parseInt(response.header('retry-after') ?? '', 10);
       const delay = Number.isFinite(seconds) && seconds >= 0 ? seconds : 60;
-      return new z.errors.ThrottledError(`Too many requests for this API key: TaskToHuman asks to wait ${delay} seconds.`, delay);
+      return new z.errors.ThrottledError(`Too many requests for this connection: TaskToHuman asks to wait ${delay} seconds.`, delay);
     }
     default:
       if (status >= 500) {

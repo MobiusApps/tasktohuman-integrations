@@ -20,6 +20,7 @@ for (const name of readdirSync(SCHEMA_DIR).filter((n) => n.endsWith('.json'))) a
 function schemaFor(file) {
 	const section = file.split('/').pop().replace(/\.(imljson|json)$/, '');
 	if (file === 'base.imljson') return 'base.json';
+	if (section === 'api' && file.startsWith('connections/')) return 'api-oauth.json'; // an OAuth 2 connection's sections
 	if (section === 'api') return file.startsWith('webhooks/') ? null : 'api.json';
 	return { parameters: 'parameters.json', expect: 'parameters.json', interface: 'parameters.json', samples: 'samples.json', epoch: 'epoch.json' }[section] ?? null;
 }

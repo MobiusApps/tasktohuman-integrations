@@ -31,6 +31,6 @@ test('another 409, or a 404, is an error', async () => {
   await withApi(() => json(404, { status: 404, code: 'not_found' }), async () => {
     const error = await rejection(appTester(cancel.perform, bundle({ inputData: { task_id: id } })));
     assert.equal(error.name, 'HaltedError');
-    assert.match(error.message, /test key sees only test tasks/);
+    assert.match(error.message, /test connection sees only test tasks/);
   });
 });

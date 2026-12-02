@@ -16,10 +16,14 @@ Make. Nothing here runs on TaskToHuman's servers, and the app calls only the pub
 | Search Tasks | search | `GET /v1/tasks`: state, task type, created after/before, Limit; follows `next_cursor` |
 | Watch Finished Tasks | polling trigger | `GET /v1/tasks?finished_after=…&expand=details`: task type, Limit, "Choose where to start" (filter outcomes with a Make filter after it) |
 | Watch Finished Tasks (Instant) | instant trigger | a dedicated webhook you paste as the task's callback URL; each task is read again with `GET /v1/tasks/{id}` |
-| Make an API Call | universal | any path under `/v1/`, with the connection's key |
+| Make an API Call | universal | any path under `/v1/`, with the connection's access token |
 
-The connection takes one API key (`tth_live_…` or `tth_test_…`) and is checked with `GET /v1/me`; its label shows the
-workspace and **Test** or **Live**, for example `Shop · Test`. Create one key just for Make, so you can revoke it alone.
+The connection signs in to TaskToHuman (OAuth 2 with PKCE): Make opens TaskToHuman's consent page, where you choose
+the workspace and **Test** or **Live** and allow Make (this needs the right to manage API keys in that workspace).
+It is checked with `GET /v1/me`; its label shows the workspace and the mode, for example `Shop · Test`. Start with
+Test: its tasks notify only you and end quickly. Make renews the access token (15 minutes) on its own two minutes
+before it expires; each sign-in is its own connection, revoked in TaskToHuman → Developers → Connected apps (deleting
+the connection in Make revokes it too).
 
 ### Out of credits
 
@@ -89,6 +93,14 @@ To try the app in your own Make account:
    or `us2.make.com`.
 3. See what an upload would do (reads only): `MAKE_API_KEY=<token> MAKE_ZONE=<zone> node scripts/upload.mjs --check`
 4. Upload: `MAKE_API_KEY=<token> MAKE_ZONE=<zone> node scripts/upload.mjs`
+5. Give the connection its OAuth client: `MAKE_API_KEY=<token> MAKE_ZONE=<zone> node scripts/upload.mjs --set-common`,
+   then paste TaskToHuman's Make client secret (admin → Secrets → `oauth_make`) when asked. Nothing is shown while you
+   paste; the script sends `{ clientId: "make", clientSecret }` as the connection's Common data and never reads the
+   secret from a file or an environment variable, prints it or writes it to disk.
+
+If the upload stops because the connection "TaskToHuman" in Make still has the old type `basic` (the API-key
+connection), delete that connection in Make (Custom apps → TaskToHuman → Connections) and run the upload again: Make
+cannot change a connection's type in place.
 
 The script lists your custom apps, updates the TaskToHuman app it finds there or creates a private one, never deletes
 and never publishes anything; run it again after a change. Make may give a new app another name than `tasktohuman`
@@ -104,10 +116,13 @@ The tests check, without Make:
   accepted ahead of the OpenAPI document (`PENDING` in `test/contract.test.mjs`);
 - Make's review rules: limits and pagination on searches, triggers and listing RPCs, a universal module, samples and
   interfaces everywhere, error handling in the base and the connection;
-- the key is sanitized in Make's logs (`log.sanitize` in the base and the connection) and appears nowhere else; no
-  absolute URL outside the base and the connection check; no key-like string in the files;
+- the connection's OAuth 2 flow (`api-oauth.json` schema): consent page with PKCE S256, form-encoded token, refresh
+  and revoke requests with the client secret in the body, the refresh 2 minutes before expiry;
+- the access token, refresh token, code, verifier and client secret are sanitized in Make's logs wherever they are
+  sent and appear nowhere else; no absolute URL outside the base and the connection; no key-like string in the files;
 - every sample equals a fixture body (`../fixtures/api/`), every interface names only task properties;
-- the upload script against a fake of Make's API.
+- the upload script against a fake of Make's API, including `--set-common` (with a fake prompt) and the refusal of an
+  old `basic` connection.
 
 ### What only Make can prove
 
@@ -123,7 +138,10 @@ Make's documentation does not settle, to confirm in those scenarios:
 - a dedicated, not attached webhook can carry the connection for the instant trigger's request (if Make refuses it,
   use **Get a Task** after the trigger instead);
 - the error message lists the fields of a `validation_failed` answer;
-- the 402 message of an out-of-credits refusal shows the counts as numbers in the text.
+- the 402 message of an out-of-credits refusal shows the counts as numbers in the text;
+- the sign-in: that `{{uuid}}{{uuid}}` and `base64url(sha256(…, 'base64'))` give a verifier and an S256 challenge
+  TaskToHuman accepts (Make's own PKCE example uses one uuid), that the connection type `oauth` is Make's OAuth 2
+  type, and that a refused refresh asks the user to reconnect.
 
 IML expressions to check in Make:
 
@@ -132,8 +150,10 @@ IML expressions to check in Make:
   `if(body.errors, ' Fields: ' + join(keys(body.errors), ', '), '')`; the 402 entry puts the title in a branch for
   `not_enough_credits` (confirm that the numbers join the text, for example "It needs 468 credits, 120 are free"):
   `if(body.code === 'not_enough_credits', 'Your organization is out of credits, so the task was not created. It needs ' + body.needed + ' credits, ' + body.available + ' are free and ' + body.held + ' are held by open tasks (reason: ' + body.reason + '). Buy a credit pack or turn on automatic buying in TaskToHuman (Plan > Credits), then turn the scenario on again (Make turned it off).', ifempty(body.title, 'TaskToHuman answered with an error.'))`
-- `connections/tasktohuman/api.json`: `statusCode === 200`, `if(body.key.mode === 'test', 'Test', 'Live')`,
-  `ifempty(body.title, 'TaskToHuman refused the API key.')`
+- `connections/tasktohuman/api.json`: `base64url(sha256(temp.code_verifier, 'base64'))`,
+  `addSeconds(now, body.expires_in)`, `data.expires < addMinutes(now, 2)`,
+  `ifempty(body.refresh_token, data.refreshToken)`, `ifempty(body.error, 'unknown_error')`,
+  `if(body.key.mode === 'test', 'Test', 'Live')`, `ifempty(body.title, 'TaskToHuman refused the connection.')`
 - `rpcs/taskTypeFields/api.json`: `encodeURL(parameters.task_type)`, `if(item.sensitive, ' (sensitive)', '')`,
   `switch(item.type, 'number', 'number', 'boolean', 'boolean', 'email', 'email', 'url', 'url', 'text')`,
   `item.type === 'long_text'`,

@@ -4,7 +4,7 @@
     "type": "text",
     "label": "Path",
     "required": true,
-    "help": "The path after `https://api.tasktohuman.com/v1/`, for example `me`, `task-types` or `tasks/{id}/attachments/{attachmentId}`. Put query parameters in Query String. The connection's API key is added for you."
+    "help": "The path after `https://api.tasktohuman.com/v1/`, for example `me`, `task-types` or `tasks/{id}/attachments/{attachmentId}`. Put query parameters in Query String. The connection's access token is added for you."
   },
   {
     "name": "method",

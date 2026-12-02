@@ -4,6 +4,12 @@
 //   MAKE_API_KEY=… MAKE_ZONE=eu2.make.com node scripts/upload.mjs           create or update the app
 //   MAKE_API_KEY=… MAKE_ZONE=eu2.make.com node scripts/upload.mjs --check   read only: what an upload would do
 //   node scripts/upload.mjs --dry-run                                      what would be sent, no request at all
+//   MAKE_API_KEY=… MAKE_ZONE=eu2.make.com node scripts/upload.mjs --set-common   paste the OAuth client secret (hidden)
+//
+// --set-common asks for TaskToHuman's Make client secret (admin → Secrets → oauth_make) with a hidden paste in the
+// terminal and stores { clientId: "make", clientSecret } as the connection's Common data, which the connection reads
+// as common.clientId / common.clientSecret. The secret is never read from a file or an environment variable, never
+// printed and never written to disk. Run it after the first upload (the connection must exist).
 //
 // MAKE_API_KEY: a Make API token with the scopes sdk-apps:read and sdk-apps:write (Profile → API → Add token).
 // MAKE_ZONE: the host of your Make organization as the address bar shows it, for example eu2.make.com or us2.make.com.
@@ -41,6 +47,12 @@
 //   https://developers.make.com/api-documentation/troubleshooting/http-status-codes
 // - Causes of "Access denied": wrong environment (zone) or a token made for another one, token scopes:
 //   https://developers.make.com/api-documentation/troubleshooting/common-issues
+// - Connections: List (each item has `type`), Create (`type` one of oauth, oauth-refresh, oauth-resowncre, oauth-clicre,
+//   oauth-1, apikey, basic, other), Update (only label and connectedSystemName: no way to change the type), and
+//   GET/PUT /sdk/apps/connections/{connectionName}/common (the connection's Common data):
+//   https://developers.make.com/api-documentation/api-reference/sdk-apps/connections
+// - An OAuth connection keeps the client id and secret in its own Common data, read as common.<name>:
+//   https://developers.make.com/custom-apps-documentation/app-components/connections
 // - "Most Make API endpoints are reserved for our paid subscription plans and may not be accessible on the free tier":
 //   https://developers.make.com/api-documentation
 
@@ -169,6 +181,109 @@ function chooseApp({ apps, meta, wanted, remembered, stateFile, zone }) {
 	return { name: meta.name, existing: false };
 }
 
+/** One call to Make's API: throws an UploadError with Make's reason and what the status means, never the token. */
+function sender({ fetch, zone, token }) {
+	return async (method, path, body, contentType = 'application/json') => {
+		const res = await fetch(`https://${zone}/api/v2${path}`, {
+			method,
+			headers: {
+				authorization: `Token ${token}`,
+				'user-agent': 'tasktohuman-make-upload',
+				...(body === undefined ? {} : { 'content-type': contentType }),
+			},
+			body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
+		});
+		if (res.status >= 400) {
+			const shown = path.split('?')[0];
+			const text = `${method} ${shown}: HTTP ${res.status}.${await makeReason(res)}\n${meaning(res.status, method, path).join('\n')}`;
+			throw new UploadError(text.split(token).join('[token]'));
+		}
+		const type = res.headers.get('content-type') ?? '';
+		return type.includes('json') ? res.json() : {};
+	};
+}
+
+/** Make cannot change a connection's type in place: an old API-key (basic) connection must be deleted by hand first. */
+function refuseOtherType(remote, wanted) {
+	if (remote.type && remote.type !== wanted) {
+		throw new UploadError(
+			`The connection "${remote.label}" (name in Make: ${remote.name}) has the type ${remote.type}; this app needs ${wanted} (sign-in with OAuth 2), and Make cannot change a connection's type. Delete the old connection in Make (Custom apps → ${remote.label} → Connections), then run again.`,
+		);
+	}
+}
+
+/** Reads one line from the terminal without echoing it (a hidden paste). Refuses when stdin is not a terminal. */
+export function hiddenPrompt(question, { stdin = process.stdin, stderr = process.stderr } = {}) {
+	if (!stdin.isTTY || typeof stdin.setRawMode !== 'function') {
+		return Promise.reject(new UploadError('--set-common needs a terminal to paste the secret into (it never reads it from a pipe, a file or an environment variable).'));
+	}
+	return new Promise((resolve, reject) => {
+		let value = '';
+		const finish = (error) => {
+			stdin.removeListener('data', onData);
+			stdin.setRawMode(false);
+			stdin.pause();
+			stderr.write('\n');
+			if (error) reject(error);
+			else resolve(value);
+		};
+		const onData = (chunk) => {
+			for (const ch of String(chunk)) {
+				if (ch === '\r' || ch === '\n') return finish();
+				if (ch === '\u0003') return finish(new UploadError('Stopped: nothing was sent.'));
+				if (ch === '\u007f' || ch === '\b') value = value.slice(0, -1);
+				else if (ch >= ' ') value += ch;
+			}
+		};
+		stderr.write(question);
+		stdin.setRawMode(true);
+		stdin.setEncoding('utf8');
+		stdin.on('data', onData);
+		stdin.resume();
+	});
+}
+
+/** The client id TaskToHuman registered for Make (public; the secret is pasted). */
+export const CLIENT_ID = 'make';
+const SECRET = /^[0-9a-f]{64}$/i; // openssl rand -hex 32
+
+/**
+ * --set-common: finds the app and its connection, refuses an old basic connection, asks for the client secret with
+ * `prompt` (a hidden paste) and PUTs { clientId, clientSecret } as the connection's Common data. `fetch`, `log`,
+ * `prompt` and `stateFile` are injectable for the tests. The secret is never logged, printed or stored here.
+ */
+export async function setCommon({ env = process.env, fetch = globalThis.fetch, log = console.log, prompt = hiddenPrompt, appDir = APP_DIR, stateFile = STATE_FILE } = {}) {
+	const app = readApp(appDir);
+	const token = env.MAKE_API_KEY;
+	const zone = env.MAKE_ZONE;
+	const wanted = env.MAKE_APP_NAME;
+	if (wanted !== undefined && !NAME.test(wanted)) throw new UploadError('MAKE_APP_NAME must be lowercase letters, digits and dashes, start with a letter and end with a letter or digit.');
+	if (!token) throw new UploadError('Set MAKE_API_KEY (a Make API token with sdk-apps:read and sdk-apps:write).');
+	if (!zone || !ZONE.test(zone)) throw new UploadError('Set MAKE_ZONE to your zone host, for example eu2.make.com.');
+	const send = sender({ fetch, zone, token });
+
+	const apps = ((await send('GET', LIST_APPS))?.apps ?? []).filter((a) => a && typeof a.name === 'string');
+	const target = chooseApp({ apps, meta: app.meta, wanted, remembered: readState(stateFile)[zone], stateFile, zone });
+	if (!target.existing) throw new UploadError(`No TaskToHuman app among your apps in ${zone}: run node scripts/upload.mjs first, then --set-common.`);
+	const [c] = app.connections;
+	const existing = (await send('GET', `/sdk/apps/${encodeURIComponent(target.name)}/connections`))?.appConnections ?? [];
+	const remote = existing.find((e) => e.label === c.meta.label);
+	if (!remote?.name) throw new UploadError(`The app ${target.name} has no connection "${c.meta.label}" yet: run node scripts/upload.mjs first, then --set-common.`);
+	refuseOtherType(remote, c.meta.type);
+	log(`found the connection ${c.meta.label} (name in Make: ${remote.name}) of your app ${target.name} in ${zone}`);
+
+	const secret = String((await prompt('Paste TaskToHuman\'s Make client secret (admin → Secrets → oauth_make; nothing is shown), then Enter: ')) ?? '').trim();
+	if (!SECRET.test(secret)) throw new UploadError('That is not a client secret (64 hexadecimal characters, from openssl rand -hex 32). Nothing was sent.');
+	try {
+		await send('PUT', `/sdk/apps/connections/${encodeURIComponent(remote.name)}/common`, { clientId: CLIENT_ID, clientSecret: secret });
+	} catch (error) {
+		if (error instanceof UploadError) throw new UploadError(error.message.split(secret).join('[secret]'));
+		throw error;
+	}
+	log(`set the Common data of connection ${remote.name}: clientId ${CLIENT_ID} and the client secret (not shown).`);
+	return { connection: remote.name };
+}
+
 /**
  * Runs the upload. `fetch`, `log` and `stateFile` are injectable for the tests. Returns the list of steps done.
  * `dryRun`: no request at all. `check`: only reads (lists), reports what an upload would change, writes nothing.
@@ -200,24 +315,7 @@ export async function upload({ env = process.env, fetch = globalThis.fetch, log 
 	} else {
 		if (!token) throw new UploadError('Set MAKE_API_KEY (a Make API token with sdk-apps:read and sdk-apps:write).');
 		if (!zone || !ZONE.test(zone)) throw new UploadError('Set MAKE_ZONE to your zone host, for example eu2.make.com.');
-		const send = async (method, path, body, contentType = 'application/json') => {
-			const res = await fetch(`https://${zone}/api/v2${path}`, {
-				method,
-				headers: {
-					authorization: `Token ${token}`,
-					'user-agent': 'tasktohuman-make-upload',
-					...(body === undefined ? {} : { 'content-type': contentType }),
-				},
-				body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
-			});
-			if (res.status >= 400) {
-				const shown = path.split('?')[0];
-				const text = `${method} ${shown}: HTTP ${res.status}.${await makeReason(res)}\n${meaning(res.status, method, path).join('\n')}`;
-				throw new UploadError(text.split(token).join('[token]'));
-			}
-			const type = res.headers.get('content-type') ?? '';
-			return type.includes('json') ? res.json() : {};
-		};
+		const send = sender({ fetch, zone, token });
 		call = check
 			? async (method, path, body) => {
 				if (method !== 'GET') {
@@ -270,7 +368,9 @@ export async function upload({ env = process.env, fetch = globalThis.fetch, log 
 		const one = kind === 'connections' ? 'appConnection' : 'appWebhook';
 		const existing = (await call('GET', `/sdk/apps/${appName}/${kind}`))?.[listKey] ?? [];
 		for (const c of app[kind]) {
-			let name = existing.find((e) => e.label === c.meta.label)?.name;
+			const found = existing.find((e) => e.label === c.meta.label);
+			if (kind === 'connections' && found) refuseOtherType(found, c.meta.type);
+			let name = found?.name;
 			if (!name) {
 				const created = await call('POST', `/sdk/apps/${appName}/${kind}`, { type: c.meta.type, label: c.meta.label });
 				name = created?.[one]?.name ?? `<new ${c.name}>`;
@@ -320,12 +420,13 @@ export async function upload({ env = process.env, fetch = globalThis.fetch, log 
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
 	const args = process.argv.slice(2);
-	const unknown = args.filter((a) => !['--dry-run', '--check'].includes(a));
+	const unknown = args.filter((a) => !['--dry-run', '--check', '--set-common'].includes(a));
 	if (unknown.length || args.length > 1) {
-		console.error('Usage: node scripts/upload.mjs [--check | --dry-run]');
+		console.error('Usage: node scripts/upload.mjs [--check | --dry-run | --set-common]');
 		process.exitCode = 2;
 	} else {
-		upload({ dryRun: args.includes('--dry-run'), check: args.includes('--check') }).catch((error) => {
+		const run = args.includes('--set-common') ? setCommon() : upload({ dryRun: args.includes('--dry-run'), check: args.includes('--check') });
+		run.catch((error) => {
 			console.error(error instanceof UploadError ? error.message : `Upload stopped: ${error?.name ?? 'error'} (no response from Make; check your network and MAKE_ZONE).`);
 			process.exitCode = 1;
 		});

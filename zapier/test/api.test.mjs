@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { App, appTester, bundle, fixture, json, problem, rejection, replay, withApi } from './helpers.mjs';
-import { DEFAULT_BASE_URL, baseUrl, call } from '../dist/api.js';
+import { ACCESS_TOKEN, App, appTester, bundle, fixture, json, problem, rejection, replay, withApi } from './helpers.mjs';
+import zapier from 'zapier-platform-core';
+import { DEFAULT_BASE_URL, baseUrl, call, failure } from '../dist/api.js';
 
 const get = (z) => call(z, 'GET', '/v1/me');
 
@@ -38,10 +39,25 @@ test('base URL: the production API unless TTH_BASE_URL is set', () => {
   }
 });
 
-test('the key goes only to the API base URL', async () => {
+test('the access token goes only to the API base URL, and never to the OAuth endpoints', async () => {
   const request = { url: 'https://elsewhere.example.test/x', headers: {} };
   const result = App.beforeRequest[0](request, {}, bundle());
   assert.equal(result.headers.Authorization, undefined);
+  const own = App.beforeRequest[0]({ url: `${baseUrl()}/v1/me`, headers: {} }, {}, bundle());
+  assert.equal(own.headers.Authorization, `Bearer ${ACCESS_TOKEN}`);
+  for (const path of ['/api/auth/oauth/token', '/api/auth/oauth/revoke']) {
+    const token = App.beforeRequest[0]({ url: `${baseUrl()}${path}`, headers: { 'content-type': 'application/x-www-form-urlencoded', Authorization: 'Bearer x' } }, {}, bundle());
+    assert.equal(token.headers.Authorization, undefined, path);
+    assert.equal(token.headers['content-type'], 'application/x-www-form-urlencoded', 'the form content type stays');
+  }
+  const signedOut = App.beforeRequest[0]({ url: `${baseUrl()}/v1/me`, headers: {} }, {}, bundle({ authData: {} }));
+  assert.equal(signedOut.headers.Authorization, undefined);
+});
+
+test('a 401 that reaches failure() is a RefreshAuthError too (refresh and retry, not the end of the connection)', () => {
+  const error = failure({ errors: zapier.errors }, { status: 401, data: null, header: () => undefined });
+  assert.equal(error.name, 'RefreshAuthError');
+  assert.doesNotMatch(error.message, /key/i);
 });
 
 test('400 validation_failed → HaltedError listing each field and code', async () => {
@@ -60,7 +76,7 @@ test('400 unknown_property names the property', async () => {
 
 test('each status and code of the error table → its error class and message', async () => {
   const cases = [
-    [problem(401, 'unauthorized'), 'ExpiredAuthError', /Reconnect/],
+    [problem(401, 'unauthorized'), 'RefreshAuthError', /^(?![\s\S]*Bearer)/],
     [problem(402, 'task_limit_reached', { reason: 'plan_limit' }), 'HaltedError', /monthly task limit.*Billing/],
     [problem(402, 'task_limit_reached', { reason: 'hard_cap' }), 'HaltedError', /hard cap/],
     [problem(402, 'task_limit_reached', { reason: 'spend_cap' }), 'HaltedError', /spend cap/],
@@ -68,7 +84,7 @@ test('each status and code of the error table → its error class and message', 
     [problem(403, 'feature_not_in_plan', { feature: 'intake.api' }), 'HaltedError', /plan does not include this \(intake\.api\).*feature_not_in_plan/],
     [problem(403, 'workspace_inactive'), 'HaltedError', /workspace is inactive/],
     [problem(403, 'organization_suspended'), 'HaltedError', /organization_suspended/],
-    [problem(404, 'not_found'), 'HaltedError', /Not found in this workspace and mode \(a test key sees only test tasks\)/],
+    [problem(404, 'not_found'), 'HaltedError', /Not found in this workspace and mode \(a test connection sees only test tasks\)/],
     [replay('conflict'), 'HaltedError', /Idempotency Key was used with different values/],
     [problem(409, 'task_already_finished', { state: 'resolved' }), 'HaltedError', /task_already_finished/],
     [problem(422, 'no_owner_available'), 'HaltedError', /Nobody can take this task/],
@@ -153,7 +169,7 @@ test('a non-JSON answer (an edge error page) gets a generic message with the sta
   assert.match(teapot.message, /HTTP 418/);
 });
 
-test('no message contains the key or anything that looks like one', async () => {
+test('no message contains the token or anything that looks like one', async () => {
   const replies = [
     replay('validation'), replay('unauthorized'), replay('conflict'), replay('cancel-finished'),
     problem(402, 'task_limit_reached', { reason: 'plan_limit' }), problem(403, 'feature_not_in_plan'),
@@ -162,6 +178,6 @@ test('no message contains the key or anything that looks like one', async () => 
   ];
   for (const reply of replies) {
     const error = await failureFor(reply);
-    assert.doesNotMatch(`${error.name} ${error.message} ${error.stack}`, /tth_|Bearer/, `HTTP ${reply.status}`);
+    assert.doesNotMatch(`${error.name} ${error.message} ${error.stack}`, /tth_|Bearer|test-access-token/, `HTTP ${reply.status}`);
   }
 });

@@ -36,23 +36,56 @@ test('versions agree: app metadata, package.json, CHANGELOG and the User-Agent h
 	assert.equal(JSON.parse(readText('package.json')).version, v);
 	assert.match(readText('CHANGELOG.md'), new RegExp(`^## ${v.replaceAll('.', '\\.')}\\b`, 'm'));
 	assert.equal(app.base.headers['user-agent'], `tasktohuman-make/${v}`);
-	assert.equal(app.get('connections', 'tasktohuman').api.headers['user-agent'], `tasktohuman-make/${v}`);
+	const c = app.get('connections', 'tasktohuman').api;
+	for (const section of ['token', 'info', 'refresh', 'invalidate']) assert.equal(c[section].headers['user-agent'], `tasktohuman-make/${v}`, section);
 });
 
 test('component names are safe for Make (letters and digits, starting with a letter)', () => {
 	for (const c of app.components) assert.match(c.name, /^[a-z][A-Za-z0-9]{2,47}$/, `${c.kind}/${c.name}`);
 });
 
-test('the connection is a basic connection with one password parameter, apiKey', () => {
+test('the connection is an OAuth 2 sign-in with no parameters, PKCE S256 and a refresh 2 minutes before expiry', () => {
 	const connections = app.of('connections');
 	assert.deepEqual(connections.map((c) => c.name), ['tasktohuman']);
 	const [c] = connections;
-	assert.equal(c.meta.type, 'basic');
+	assert.equal(c.meta.type, 'oauth');
 	assert.equal(c.meta.label, 'TaskToHuman');
-	assert.deepEqual(c.parameters.map((p) => [p.name, p.type, p.required]), [['apiKey', 'password', true]]);
-	assert.ok(c.api.response.valid, 'a validation request is required');
-	assert.ok(c.api.response.error?.message, 'connection error handling (a review prerequisite)');
-	assert.equal(c.api.response.metadata.type, 'text');
+	assert.deepEqual(c.parameters, []);
+	assert.deepEqual(Object.keys(c.api).sort(), ['authorize', 'info', 'invalidate', 'refresh', 'token']);
+	const { authorize, token, info, refresh } = c.api;
+	assert.equal(authorize.url, 'https://app.tasktohuman.com/oauth/authorize');
+	assert.deepEqual(authorize.qs, {
+		client_id: '{{common.clientId}}',
+		redirect_uri: '{{oauth.localRedirectUri}}',
+		response_type: 'code',
+		scope: 'tasks',
+		resource: 'https://api.tasktohuman.com/v1',
+		code_challenge: "{{base64url(sha256(temp.code_verifier, 'base64'))}}",
+		code_challenge_method: 'S256',
+	});
+	// Our verifier rule is 43 to 128 unreserved characters: two uuids are 72, one would be 36.
+	assert.equal(authorize.temp.code_verifier, '{{uuid}}{{uuid}}');
+	assert.equal(authorize.response.temp.code, '{{query.code}}');
+	assert.deepEqual(token.body, {
+		grant_type: 'authorization_code',
+		code: '{{temp.code}}',
+		code_verifier: '{{temp.code_verifier}}',
+		client_id: '{{common.clientId}}',
+		client_secret: '{{common.clientSecret}}',
+		redirect_uri: '{{oauth.localRedirectUri}}',
+		resource: 'https://api.tasktohuman.com/v1',
+	});
+	assert.deepEqual(token.response.data, { accessToken: '{{body.access_token}}', refreshToken: '{{body.refresh_token}}', expires: '{{addSeconds(now, body.expires_in)}}' });
+	assert.equal(token.response.expires, undefined, 'no refresh-token expiry: it would force a manual reauthorization');
+	assert.equal(refresh.condition, '{{data.expires < addMinutes(now, 2)}}', 'Make\'s example of 15 minutes equals our token life');
+	assert.deepEqual(refresh.body, { grant_type: 'refresh_token', refresh_token: '{{data.refreshToken}}', client_id: '{{common.clientId}}', client_secret: '{{common.clientSecret}}' });
+	assert.equal(refresh.response.data.refreshToken, '{{ifempty(body.refresh_token, data.refreshToken)}}');
+	assert.equal(refresh.response.data.expires, '{{addSeconds(now, body.expires_in)}}');
+	assert.deepEqual(c.api.invalidate.body, { token: '{{connection.refreshToken}}', client_id: '{{common.clientId}}', client_secret: '{{common.clientSecret}}' });
+	assert.equal(info.url, 'https://api.tasktohuman.com/v1/me');
+	assert.ok(info.response.error?.message, 'connection error handling (a review prerequisite)');
+	assert.equal(info.response.metadata.type, 'text');
+	for (const section of ['token', 'refresh']) assert.ok(c.api[section].response.error?.message, `${section}: error message`);
 });
 
 test('every module has metadata, api, parameters, expect, interface and samples; triggers use static parameters', () => {

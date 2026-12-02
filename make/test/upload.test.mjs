@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { readApp, upload } from '../scripts/upload.mjs';
+import { hiddenPrompt, readApp, setCommon, upload } from '../scripts/upload.mjs';
 
 const TOKEN = '00000000-0000-4000-8000-000000000000'; // shape of a Make API token (UUID v4); not a real one
 const ENV = { MAKE_API_KEY: TOKEN, MAKE_ZONE: 'us2.make.com' };
@@ -18,9 +18,10 @@ const stateFile = () => join(mkdtempSync(join(tmpdir(), 'make-upload-')), '.make
 /**
  * A fake Make API. `apps`: the caller's own apps (GET /sdk/apps). An app in that list has its components already;
  * POST /sdk/apps answers with `createdName`. GET /sdk/apps/{name}/{version} answers 403, as Make does for an app that
- * is not the caller's. `refuse(method, path)` returns [status, body] to refuse a call.
+ * is not the caller's. `refuse(method, path)` returns [status, body] to refuse a call. `connectionType`: the type of
+ * the existing app's connection.
  */
-function fakeMake({ apps = [], createdName = SUFFIXED, refuse } = {}) {
+function fakeMake({ apps = [], createdName = SUFFIXED, refuse, connectionType = 'oauth' } = {}) {
 	const calls = [];
 	const owned = new Set(apps.map((a) => a.name));
 	const created = new Set();
@@ -36,7 +37,7 @@ function fakeMake({ apps = [], createdName = SUFFIXED, refuse } = {}) {
 		if (init.method === 'GET') {
 			if (path === '/sdk/apps') return json(200, { apps });
 			if (/^\/sdk\/apps\/[^/]+\/\d+$/.test(path)) return has || created.has(name) ? json(200, { app: { name } }) : json(403, SC403);
-			if (path.endsWith('/connections')) return json(200, { appConnections: has ? [{ name: `${name}-x1`, label: 'TaskToHuman', type: 'basic' }] : [] });
+			if (path.endsWith('/connections')) return json(200, { appConnections: has ? [{ name: `${name}-x1`, label: 'TaskToHuman', type: connectionType }] : [] });
 			if (path.endsWith('/webhooks')) return json(200, { appWebhooks: has ? [{ name: `${name}-w1`, label: 'TaskToHuman Task Finished', type: 'web' }] : [] });
 			if (path.endsWith('/rpcs')) return json(200, { appRpcs: has ? readApp().rpcs.map((r) => ({ name: r.name })) : [] });
 			if (path.endsWith('/modules')) return json(200, { appModules: has ? readApp().modules.map((m) => ({ name: m.name })) : [] });
@@ -224,4 +225,99 @@ test('--dry-run sends nothing, needs no token and writes no file', async () => {
 	assert.equal(existsSync(file), false);
 	assert.ok(out.some((l) => l.includes('/sdk/apps/tasktohuman/1/base')));
 	assert.match(out[0], /would GET \/sdk\/apps\?.* first/);
+});
+
+// --set-common and the connection type. The secret is built in code (64 hex characters, obviously fake), never a literal.
+const FAKE_SECRET = '0f'.repeat(32);
+const OWNED = [{ name: 'tasktohuman-q7w8e9', label: 'TaskToHuman', version: 1 }];
+
+test('an existing connection of the old basic type stops the upload with how to fix it, before its sections change', async () => {
+	const make = fakeMake({ apps: OWNED, connectionType: 'basic' });
+	await assert.rejects(run(make), (error) => {
+		assert.match(error.message, /has the type basic; this app needs oauth/);
+		assert.match(error.message, /Delete the old connection in Make.*then run again/s);
+		assert.ok(!error.message.includes(TOKEN));
+		return true;
+	});
+	assert.ok(!make.calls.some((c) => c.path.startsWith('/sdk/apps/connections/')), 'no connection section was sent');
+	assert.ok(!make.calls.some((c) => c.method === 'POST'), 'no second connection created');
+});
+
+test('--set-common: lists, finds the connection, asks with the prompt, PUTs clientId and the pasted secret as its Common data', async () => {
+	const make = fakeMake({ apps: OWNED });
+	const out = [];
+	const questions = [];
+	const result = await setCommon({ env: ENV, fetch: make.fetch, log: (l) => out.push(l), stateFile: stateFile(), prompt: async (q) => { questions.push(q); return `  ${FAKE_SECRET}\n`; } });
+	assert.deepEqual(result, { connection: 'tasktohuman-q7w8e9-x1' });
+	assert.equal(questions.length, 1);
+	assert.match(questions[0], /client secret/);
+	const writes = make.calls.filter((c) => c.method !== 'GET');
+	assert.equal(writes.length, 1, 'one write only');
+	assert.equal(writes[0].method, 'PUT');
+	assert.equal(writes[0].path, '/sdk/apps/connections/tasktohuman-q7w8e9-x1/common');
+	assert.equal(writes[0].headers['content-type'], 'application/json');
+	assert.deepEqual(JSON.parse(writes[0].body), { clientId: 'make', clientSecret: FAKE_SECRET });
+	assert.ok(make.calls.every((c) => c.host === 'us2.make.com' && c.headers.authorization === `Token ${TOKEN}`));
+	const printed = out.join('\n');
+	assert.ok(!printed.includes(FAKE_SECRET) && !printed.includes(TOKEN), 'neither the secret nor the token is printed');
+	assert.match(printed, /client secret \(not shown\)/);
+});
+
+test('--set-common reads the secret only from the prompt: not from the environment, and not when the paste is not a secret', async () => {
+	const make = fakeMake({ apps: OWNED });
+	const env = { ...ENV, MAKE_CLIENT_SECRET: FAKE_SECRET, CLIENT_SECRET: FAKE_SECRET };
+	for (const pasted of ['', 'not-a-secret', FAKE_SECRET.slice(1)]) {
+		await assert.rejects(setCommon({ env, fetch: make.fetch, log: () => {}, stateFile: stateFile(), prompt: async () => pasted }), (error) => {
+			assert.match(error.message, /not a client secret.*Nothing was sent/);
+			assert.ok(!error.message.includes(FAKE_SECRET));
+			return true;
+		});
+	}
+	assert.ok(!make.calls.some((c) => c.method !== 'GET'), 'nothing written');
+});
+
+test('--set-common refuses an old basic connection, a missing app or connection, before asking for the secret', async () => {
+	let asked = 0;
+	const prompt = async () => { asked += 1; return FAKE_SECRET; };
+	const cases = [
+		[fakeMake({ apps: OWNED, connectionType: 'basic' }), /has the type basic.*Delete the old connection in Make/s],
+		[fakeMake(), /No TaskToHuman app.*run node scripts\/upload\.mjs first/],
+	];
+	for (const [make, pattern] of cases) {
+		await assert.rejects(setCommon({ env: ENV, fetch: make.fetch, log: () => {}, stateFile: stateFile(), prompt }), pattern);
+		assert.ok(!make.calls.some((c) => c.method !== 'GET'));
+	}
+	const noConnection = fakeMake({ apps: OWNED });
+	const fetch = async (url, init) => (new URL(url).pathname.endsWith('/connections')
+		? new Response(JSON.stringify({ appConnections: [] }), { status: 200, headers: { 'content-type': 'application/json' } })
+		: noConnection.fetch(url, init));
+	await assert.rejects(setCommon({ env: ENV, fetch, log: () => {}, stateFile: stateFile(), prompt }), /has no connection "TaskToHuman" yet/);
+	assert.equal(asked, 0, 'the secret is never asked for when it cannot be sent');
+	await assert.rejects(setCommon({ env: { MAKE_ZONE: 'us2.make.com' }, fetch, log: () => {}, stateFile: stateFile(), prompt }), /MAKE_API_KEY/);
+});
+
+test('--set-common: a refused PUT shows Make\'s reason without the secret or the token', async () => {
+	const make = fakeMake({ apps: OWNED, refuse: (method) => (method === 'PUT' ? [403, { ...SC403, detail: `echo ${FAKE_SECRET} ${TOKEN}` }] : undefined) });
+	await assert.rejects(setCommon({ env: ENV, fetch: make.fetch, log: () => {}, stateFile: stateFile(), prompt: async () => FAKE_SECRET }), (error) => {
+		assert.match(error.message, /PUT \/sdk\/apps\/connections\/tasktohuman-q7w8e9-x1\/common: HTTP 403/);
+		assert.ok(!error.message.includes(FAKE_SECRET) && !error.message.includes(TOKEN));
+		return true;
+	});
+});
+
+test('the hidden prompt refuses without a terminal and never echoes what is typed', async () => {
+	await assert.rejects(hiddenPrompt('q: ', { stdin: { isTTY: false }, stderr: { write() {} } }), /needs a terminal/);
+	const { EventEmitter } = await import('node:events');
+	const stdin = Object.assign(new EventEmitter(), { isTTY: true, raw: [], setRawMode(on) { this.raw.push(on); }, setEncoding() {}, resume() {}, pause() {} });
+	let written = '';
+	const answer = hiddenPrompt('Paste: ', { stdin, stderr: { write: (t) => { written += t; } } });
+	stdin.emit('data', 'ab');
+	stdin.emit('data', 'x\u007fcd\r');
+	assert.equal(await answer, 'abcd');
+	assert.equal(written, 'Paste: \n', 'only the question and a newline are written');
+	assert.deepEqual(stdin.raw, [true, false], 'raw mode on while typing, off afterwards');
+	assert.equal(stdin.listenerCount('data'), 0);
+	const stopped = hiddenPrompt('Paste: ', { stdin, stderr: { write() {} } });
+	stdin.emit('data', '\u0003');
+	await assert.rejects(stopped, /Stopped: nothing was sent/);
 });
