@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-02)
 
 - Operation **Download Attachment** (resource Task): a file a person sent with their decision, by Task ID and
   Attachment ID (both UUIDs, checked before any request), as binary data in **Put Output File in Field** (default
