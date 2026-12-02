@@ -9,5 +9,8 @@
   finish time.
 - Actions **Create Task**, **Create Task and Wait for Decision** (pauses the Zap up to 30 days) and **Cancel Task**.
 - Search **Find Task** by ID.
+- Files sent with a decision: Task Finished, Create Task and Wait for Decision and Find Task return them as line
+  items (`decision__attachments[]…`), each with a **File** that later steps can use (a dehydrated file, downloaded with the connection's
+  token only when a step uses it, from the task ID and file ID). A removed file stays listed without a File.
 - A refusal for credits (402 `not_enough_credits`) stops the run with what the task needs, what is free and held,
   why no credits were bought and how the organization gets credits; other 402 codes keep their messages.

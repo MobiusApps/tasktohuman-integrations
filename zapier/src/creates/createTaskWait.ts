@@ -3,8 +3,9 @@
 // the task through the API with the connection's key and never trusts the posted body (no signing secret needed).
 import { defineCreate, type Bundle, type ZObject } from 'zapier-platform-core';
 import { FINAL_STATES, call, segment, type Task } from '../api.js';
+import { withFiles } from '../attachments.js';
 import { buildCreateBody, empty, getTaskType, taskTypeInputFields } from '../fields.js';
-import { resolvedTask, taskOutputFields } from '../samples.js';
+import { resolvedTask, resolvedTaskWithFile, finishedTaskOutputFields } from '../samples.js';
 import { createTaskRequest, deadlineInput, idempotencyInput, taskTypeInput, titleInput, urgentInput } from './createTask.js';
 
 /** Zapier resumes a waiting step only within 30 days. */
@@ -42,7 +43,7 @@ export async function performResume(z: ZObject, bundle: Bundle) {
   const task = await call<Task>(z, 'GET', `/v1/tasks/${segment(id, 'the task ID', z)}`);
   if (!FINAL_STATES.includes(task.state)) throw new z.errors.Error('The task is not finished yet');
   const replayed = (bundle.outputData as { replayed?: unknown }).replayed === true;
-  return { ...task, replayed, callback_received: true };
+  return { ...withFiles(z, task), replayed, callback_received: true };
 }
 
 export const createTaskWait = defineCreate({
@@ -74,9 +75,9 @@ export const createTaskWait = defineCreate({
     ],
     perform,
     performResume,
-    sample: { ...resolvedTask, replayed: false, callback_received: true },
+    sample: { ...resolvedTaskWithFile, replayed: false, callback_received: true },
     outputFields: [
-      ...taskOutputFields,
+      ...finishedTaskOutputFields,
       { key: 'replayed', label: 'Returned an Earlier Task', type: 'boolean' as const },
       { key: 'callback_received', label: 'Decision Received', type: 'boolean' as const },
     ],

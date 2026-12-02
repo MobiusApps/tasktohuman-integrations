@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Operation **Download Attachment** (resource Task): a file a person sent with their decision, by Task ID and
+  Attachment ID (both UUIDs, checked before any request), as binary data in **Put Output File in Field** (default
+  `data`), named and typed from the file's details, which come in the item's JSON. A removed file (410
+  `attachment_removed`) says so.
+
 ## 0.1.0 (2026-11-27)
 
 - Credential "TaskToHuman API": API key, base URL, signing secret; tested with `GET /v1/me`.

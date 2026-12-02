@@ -3,8 +3,9 @@
 // so the overlap between polls costs nothing and a task that finishes again after support reopened it triggers again.
 import { defineTrigger, type Bundle, type ZObject } from 'zapier-platform-core';
 import { call, type Page, type Task } from '../api.js';
+import { withFiles } from '../attachments.js';
 import { taskTypeChoices, truthy } from '../fields.js';
-import { resolvedTask, triggerOutputFields } from '../samples.js';
+import { resolvedTaskWithFile, triggerOutputFields } from '../samples.js';
 
 export const LOOK_BACK_MS = 30 * 60 * 1000;
 /** Sample loading widens the window until it finds tasks: the last hour, the last day, the last 30 days. */
@@ -80,7 +81,10 @@ export async function perform(z: ZObject, bundle: Bundle): Promise<Task[]> {
     ? true
     : truthy(bundle.inputData.include_automatic);
   const newestFirst = (tasks: Task[]) =>
-    tasks.filter((task) => task.finished_at && matches(task, outcomes, includeAutomatic)).reverse();
+    tasks
+      .filter((task) => task.finished_at && matches(task, outcomes, includeAutomatic))
+      .reverse()
+      .map((task) => withFiles(z, task));
 
   if (!sample) {
     const tasks = await finishedSince(z, params, started - LOOK_BACK_MS, MAX_PAGES, started);
@@ -133,7 +137,7 @@ export const taskFinished = defineTrigger({
       },
     ],
     perform,
-    sample: resolvedTask,
+    sample: resolvedTaskWithFile,
     outputFields: triggerOutputFields,
   },
 });

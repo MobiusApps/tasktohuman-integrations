@@ -74,11 +74,14 @@ const OAUTH_PATH = '/api/auth/oauth/';
 export function addHeaders(request: HttpRequestOptions & { url: string }, _z: ZObject, bundle: Bundle) {
   if (request.url === baseUrl() || request.url.startsWith(`${baseUrl()}/`)) {
     // Zapier's request defaults carry a lower-case user-agent: drop any spelling of the headers set here first.
+    // A file download asks for its own Accept (application/octet-stream); everything else gets JSON.
     const own = ['accept', 'accept-language', 'user-agent', 'authorization'];
-    const kept = Object.entries(request.headers ?? {}).filter(([name]) => !own.includes(name.toLowerCase()));
+    const headers = Object.entries(request.headers ?? {});
+    const kept = headers.filter(([name]) => !own.includes(name.toLowerCase()));
+    const accept = headers.find(([name]) => name === 'Accept')?.[1];
     request.headers = {
       ...Object.fromEntries(kept),
-      Accept: 'application/json',
+      Accept: typeof accept === 'string' && accept !== '' ? accept : 'application/json',
       'Accept-Language': 'en',
       'User-Agent': USER_AGENT,
     };

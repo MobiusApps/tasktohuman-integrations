@@ -105,6 +105,66 @@ export async function requestRaw(
 	return { status: response.statusCode, body: response.body, headers: response.headers ?? {} };
 }
 
+/**
+ * Downloads a file of a decision (GET /v1/tasks/{id}/attachments/{attachmentId}) as bytes. The path is built from the
+ * two ids, checked as UUIDs by the caller. A refused download throws a NodeApiError from the parsed problem.
+ */
+export async function requestFile(
+	this: IExecuteFunctions,
+	path: string,
+	itemIndex: number,
+): Promise<{ content: Buffer; headers: Record<string, unknown> }> {
+	const credentials = await this.getCredentials<TaskToHumanCredentials>(CREDENTIAL);
+	const base = checkBaseUrl(credentials.baseUrl);
+	if ('refusal' in base) throw new NodeOperationError(this.getNode(), base.refusal, { itemIndex });
+
+	const response = (await this.helpers.httpRequestWithAuthentication.call(this, CREDENTIAL, {
+		method: 'GET',
+		url: `${base.url}${path}`,
+		encoding: 'arraybuffer',
+		json: false,
+		headers: { Accept: 'application/octet-stream, application/problem+json', 'Accept-Language': 'en' },
+		returnFullResponse: true,
+		ignoreHttpStatusErrors: true,
+	})) as { statusCode: number; body: unknown; headers?: Record<string, unknown> };
+
+	const headers = response.headers ?? {};
+	const bytes = toBuffer(response.body);
+	if (response.statusCode >= 200 && response.statusCode < 300) return { content: bytes, headers };
+	let body: unknown = null;
+	try {
+		body = JSON.parse(bytes.toString('utf8'));
+	} catch {
+		body = null; // an edge error page: a generic message with the status
+	}
+	throw toNodeApiError(this.getNode(), describeFailure({ status: response.statusCode, body, headers }), itemIndex);
+}
+
+function toBuffer(body: unknown): Buffer {
+	if (Buffer.isBuffer(body)) return body;
+	if (body instanceof ArrayBuffer) return Buffer.from(body);
+	if (ArrayBuffer.isView(body)) return Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+	if (typeof body === 'string') return Buffer.from(body, 'utf8');
+	return Buffer.alloc(0);
+}
+
+/** The file name of a Content-Disposition header: `filename*` (RFC 6266, UTF-8) first, then `filename`; else undefined. */
+export function dispositionFilename(headers: Record<string, unknown>): string | undefined {
+	const header = headerValue(headers, 'content-disposition');
+	if (header === undefined) return undefined;
+	const extended = /(?:^|;)\s*filename\*\s*=\s*UTF-8''([^;\s]+)/i.exec(header);
+	if (extended?.[1]) {
+		try {
+			return decodeURIComponent(extended[1]);
+		} catch {
+			// Not valid percent-encoding: fall back to the plain name.
+		}
+	}
+	const plain = /(?:^|;)\s*filename\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\s]+))/i.exec(header);
+	if (!plain) return undefined;
+	return plain[1] !== undefined ? plain[1].replace(/\\(.)/g, '$1') : plain[2];
+}
+
 /** Sends one request and returns the parsed body of a 2xx answer; any other answer throws a NodeApiError. */
 export async function request(
 	this: ApiContext,
@@ -230,6 +290,11 @@ function hintFor(
 			return "Your organization can't do this right now. Check its status in the TaskToHuman app.";
 		case 404:
 			return "Not found in this API key's workspace. A task created with a test key is invisible to a live key, and the other way round.";
+		case 410:
+			if (code === 'attachment_removed') {
+				return "This file was removed to fit the organization's storage allowance. The task and its decision are kept.";
+			}
+			return undefined;
 		case 409:
 			if (code === 'idempotency_conflict') {
 				return 'An earlier request used the same Idempotency Key with different values. Use a new key, or send the same values again.';

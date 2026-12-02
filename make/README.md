@@ -13,6 +13,7 @@ Make. Nothing here runs on TaskToHuman's servers, and the app calls only the pub
 | Create a Task | action | `POST /v1/tasks`: task type (a list), the type's fields, title, deadline, urgent, approvers for open steps, callback URL, Idempotency Key |
 | Get a Task | action | `GET /v1/tasks/{id}` |
 | Cancel a Task | action | `POST /v1/tasks/{id}/cancel`; a task that is already finished stops the run with a DataError (add an Ignore or Resume error handler if that is expected) |
+| Download an Attachment | action | `GET /v1/tasks/{id}` (the file's name, type, size and SHA-256), then `GET /v1/tasks/{id}/attachments/{attachmentId}`: one file a person sent with the decision, as File Name and Data for the next modules |
 | Search Tasks | search | `GET /v1/tasks`: state, task type, created after/before, Limit; follows `next_cursor` |
 | Watch Finished Tasks | polling trigger | `GET /v1/tasks?finished_after=…&expand=details`: task type, Limit, "Choose where to start" (filter outcomes with a Make filter after it) |
 | Watch Finished Tasks (Instant) | instant trigger | a dedicated webhook you paste as the task's callback URL; each task is read again with `GET /v1/tasks/{id}` |
@@ -38,6 +39,22 @@ open tasks hold, with the reason (`no_credits`, `auto_buy_off`, `spending_cap`, 
 An owner or billing member buys a credit pack or turns on automatic buying in TaskToHuman (Plan > Credits); credits
 held by open tasks also come back as those tasks end. Then turn the scenario on again. The other 402 refusals (a
 monthly task limit, a cap, the test task allowance) keep the API's own message.
+
+### Files sent with a decision
+
+When a task type asks for files, a finished task lists them in `decision.attachments` (in Get a Task and both Watch
+Finished Tasks triggers; Search Tasks leaves them out). To use a file in the scenario, add **Download an Attachment** with
+the task's **Task ID** and the file's **Attachment ID** (`decision.attachments[].id`); for every file of a task, put an
+Iterator on `decision.attachments` before it. It outputs **File Name** and **Data** (Make's file shape: map them into
+any module that takes a file, such as an email attachment or a cloud-storage upload), plus the file's field, size,
+type and SHA-256.
+
+The module builds both requests from the two IDs only (each must be a UUID), never from the `url` in the data, and
+uses the connection's access token. Files are up to about 25 MB and are not virus-scanned. Make's own limit on the
+size of a file in a scenario depends on the scenario owner's Make plan (Free 5 MB, Core 100 MB, Pro 250 MB, Teams 500
+MB, Enterprise 1,000 MB; source: Make's help, "Working with files", help.make.com): a file above it fails on Make's
+side, not in TaskToHuman. A file removed to fit the organization's storage allowance (`removed: true`) stops with a
+DataError that says so; an ID of another workspace or mode is a 404.
 
 ### Waiting for a decision: two scenarios
 
@@ -139,6 +156,12 @@ Make's documentation does not settle, to confirm in those scenarios:
   use **Get a Task** after the trigger instead);
 - the error message lists the fields of a `validation_failed` answer;
 - the 402 message of an out-of-credits refusal shows the counts as numbers in the text;
+- Download an Attachment: that Make applies `validate.pattern` (the UUID rule) to mapped values when the module runs,
+  that the first request's `response.temp` reaches the second request's output, that `response.type`
+  `{"*": "json", "200-299": "binary"}` gives Data as a file buffer and the error entries a parsed problem body (Make's
+  docs: the `*` entry should always be present, and the smallest matching range wins), that its own `401` entry (a copy
+  of the base's, since a module's `response.error` may replace the base's rather than merge) applies, and
+  that File Name and Data (`semantic` `file:name` and `file:data`) map into a file input of another app;
 - the sign-in: that `{{uuid}}{{uuid}}` and `base64url(sha256(…, 'base64'))` give a verifier and an S256 challenge
   TaskToHuman accepts (Make's own PKCE example uses one uuid), that the connection type `oauth` is Make's OAuth 2
   type, and that a refused refresh asks the user to reconnect.
@@ -159,6 +182,15 @@ IML expressions to check in Make:
   `item.type === 'long_text'`,
   `if(item.sensitive, 'Shown only on the task page, masked until revealed. Make keeps what you map here in its run history.', '')`
 - `modules/createTask/api.json`: `if(parameters.urgent, 'high', undefined)`
+- `modules/downloadAttachment/api.json`: `encodeURL(lower(parameters.task_id))`,
+  `encodeURL(lower(parameters.attachment_id))`, `lower(parameters.task_id)`, `lower(parameters.attachment_id)` (the
+  API's ids are lower case; the input pattern also accepts upper case); the file's metadata from the task read (also
+  when the task has no files, or the id is not one of them):
+  `first(map(body.decision.attachments, 'name', 'id', lower(parameters.attachment_id)))`,
+  `first(map(body.decision.attachments, 'field', 'id', lower(parameters.attachment_id)))`,
+  `first(map(body.decision.attachments, 'size', 'id', lower(parameters.attachment_id)))`,
+  `first(map(body.decision.attachments, 'content_type', 'id', lower(parameters.attachment_id)))`,
+  `first(map(body.decision.attachments, 'sha256', 'id', lower(parameters.attachment_id)))`
 - `modules/getTask/api.json`, `modules/cancelTask/api.json`: `encodeURL(parameters.id)`;
   cancel's 409 message: `ifempty(body.state, 'finished')`
 - `modules/watchFinishedTasks/api.json`: `if(data.lastDate, addMinutes(data.lastDate, -2), '2000-01-01T00:00:00Z')`,

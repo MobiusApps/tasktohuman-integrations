@@ -70,6 +70,12 @@ export const operationProperty: INodeProperties = {
 			action: 'Create a task and wait for the decision',
 		},
 		{
+			name: 'Download Attachment',
+			value: 'downloadAttachment',
+			description: 'Download a file a person sent with their decision, as binary data',
+			action: 'Download an attachment',
+		},
+		{
 			name: 'Get',
 			value: 'get',
 			description: 'Get a task with its payload and decision',
@@ -250,8 +256,27 @@ export const taskProperties: INodeProperties[] = [
 		type: 'string',
 		required: true,
 		default: '',
-		displayOptions: { show: { resource: ['task'], operation: ['get', 'cancel'] } },
+		displayOptions: { show: { resource: ['task'], operation: ['get', 'cancel', 'downloadAttachment'] } },
 		description: 'The ID of the task (the "ID" field of a created task)',
+	},
+	{
+		displayName: 'Attachment ID',
+		name: 'attachmentId',
+		type: 'string',
+		required: true,
+		default: '',
+		displayOptions: { show: { resource: ['task'], operation: ['downloadAttachment'] } },
+		description:
+			'The ID of one of the task\'s files (the "ID" of an entry of the decision\'s attachments). For every file, put a Split Out node on decision.attachments first.',
+	},
+	{
+		displayName: 'Put Output File in Field',
+		name: 'binaryPropertyName',
+		type: 'string',
+		required: true,
+		default: 'data',
+		displayOptions: { show: { resource: ['task'], operation: ['downloadAttachment'] } },
+		hint: 'The name of the output binary field to put the file in',
 	},
 	{
 		displayName: 'Return All',

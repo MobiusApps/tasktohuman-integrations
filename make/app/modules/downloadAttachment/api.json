@@ -1,0 +1,53 @@
+[
+  {
+    "url": "/v1/tasks/{{encodeURL(lower(parameters.task_id))}}",
+    "method": "GET",
+    "response": {
+      "temp": {
+        "name": "{{first(map(body.decision.attachments, 'name', 'id', lower(parameters.attachment_id)))}}",
+        "field": "{{first(map(body.decision.attachments, 'field', 'id', lower(parameters.attachment_id)))}}",
+        "size": "{{first(map(body.decision.attachments, 'size', 'id', lower(parameters.attachment_id)))}}",
+        "content_type": "{{first(map(body.decision.attachments, 'content_type', 'id', lower(parameters.attachment_id)))}}",
+        "sha256": "{{first(map(body.decision.attachments, 'sha256', 'id', lower(parameters.attachment_id)))}}"
+      }
+    }
+  },
+  {
+    "url": "/v1/tasks/{{encodeURL(lower(parameters.task_id))}}/attachments/{{encodeURL(lower(parameters.attachment_id))}}",
+    "method": "GET",
+    "headers": {
+      "accept": "application/octet-stream, application/problem+json"
+    },
+    "response": {
+      "type": {
+        "*": "json",
+        "200-299": "binary"
+      },
+      "output": {
+        "fileName": "{{temp.name}}",
+        "data": "{{body}}",
+        "id": "{{lower(parameters.attachment_id)}}",
+        "task_id": "{{lower(parameters.task_id)}}",
+        "field": "{{temp.field}}",
+        "size": "{{temp.size}}",
+        "content_type": "{{temp.content_type}}",
+        "sha256": "{{temp.sha256}}"
+      },
+      "error": {
+        "message": "[{{statusCode}}] {{ifempty(body.title, 'TaskToHuman answered with an error.')}} {{ifempty(body.detail, '')}} {{ifempty(body.code, '')}}{{if(body.errors, ' Fields: ' + join(keys(body.errors), ', '), '')}}",
+        "401": {
+          "type": "InvalidAccessTokenError",
+          "message": "[401] TaskToHuman refused the connection. Reconnect it by signing in again."
+        },
+        "404": {
+          "type": "DataError",
+          "message": "[404] File not found in this workspace and mode (a test connection sees only test tasks)."
+        },
+        "410": {
+          "type": "DataError",
+          "message": "[410] This file was removed to fit the organization's storage allowance. The task and its decision are kept."
+        }
+      }
+    }
+  }
+]

@@ -16,6 +16,17 @@ const SAMPLE_SOURCE = {
 	watchFinishedTasks: body('get-resolved'),
 	watchFinishedTasksInstant: body('get-resolved'),
 	makeApiCall: { body: body('me-test'), headers: { 'content-type': 'application/json; charset=utf-8' }, statusCode: 200 },
+	// Built inline: fixtures/api has no task with files (it is synced from the server). The keys are checked below.
+	downloadAttachment: {
+		fileName: 'damage.jpg',
+		data: 'IMTBuffer(482113, binary, 9f2c4e1a7b3d5f60812e4c9a0b7d6e5f4a3b2c1d)',
+		id: '01a1e3a8-0b6e-7c1d-9f0a-3c5d2e8b4a11',
+		task_id: '01a1e3a7-6489-7106-aa3a-c976287f9999',
+		field: 'photo',
+		size: 482113,
+		content_type: 'image/jpeg',
+		sha256: '9f2c4e1a7b3d5f60812e4c9a0b7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d',
+	},
 };
 
 test('every module\'s sample equals its fixture body', () => {
@@ -41,7 +52,7 @@ function checkInterface(where, fields, schemaName) {
 }
 
 test('every task interface names exactly the properties of a task (PublicTaskView), nested ones included', () => {
-	const taskModules = app.of('modules').filter((m) => m.name !== 'makeApiCall');
+	const taskModules = app.of('modules').filter((m) => !['makeApiCall', 'downloadAttachment'].includes(m.name));
 	assert.equal(taskModules.length, 6);
 	for (const m of taskModules) {
 		checkInterface(`modules/${m.name}/interface`, m.interface, 'PublicTaskView');
@@ -62,7 +73,7 @@ test('every key of a sample is in the module\'s interface', () => {
 });
 
 test('interface types are Make types; dates are dates, flags are booleans', () => {
-	const MAKE_TYPES = new Set(['any', 'array', 'boolean', 'collection', 'date', 'number', 'integer', 'uinteger', 'text', 'url', 'email', 'buffer']);
+	const MAKE_TYPES = new Set(['any', 'array', 'boolean', 'collection', 'date', 'number', 'integer', 'uinteger', 'text', 'url', 'email', 'buffer', 'filename']);
 	const walk = (where, fields) => {
 		for (const f of fields) {
 			assert.ok(MAKE_TYPES.has(f.type), `${where}.${f.name}: ${f.type}`);
@@ -83,3 +94,11 @@ test('the dynamic fields RPC maps every task-type field type to a Make type', ()
 	assert.equal(out.required, '{{item.required}}');
 	assert.match(out.label, /item\.sensitive, ' \(sensitive\)'/);
 });
+
+test('Download an Attachment: the file (fileName, data), its task ID, and the attachment properties of the API', () => {
+	const names = app.get('modules', 'downloadAttachment').interface.map((f) => f.name);
+	const own = ['fileName', 'data', 'task_id'];
+	for (const n of names.filter((x) => !own.includes(x))) assert.ok(n in schemas.PublicAttachmentView.properties, `"${n}" is not a property of PublicAttachmentView`);
+	for (const n of own) assert.ok(names.includes(n), n);
+});
+

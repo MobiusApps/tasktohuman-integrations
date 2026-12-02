@@ -32,6 +32,7 @@ test('the app has the five designed operations and nothing else', () => {
   assert.deepEqual(Object.keys(App.creates), ['create_task', 'create_task_wait', 'cancel_task']);
   assert.deepEqual(Object.keys(App.searches), ['find_task']);
   assert.equal(App.searchOrCreates, undefined);
+  assert.deepEqual(Object.keys(App.hydrators), ['attachmentFile']);
 });
 
 test('no real key in the sources or tests (only tth_test_FAKE… values)', () => {

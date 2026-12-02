@@ -1,6 +1,7 @@
 import zapier, { defineApp } from 'zapier-platform-core';
 
 import { VERSION, addHeaders } from './api.js';
+import { attachmentFile } from './attachments.js';
 import { authentication } from './authentication.js';
 import { cancelTask } from './creates/cancelTask.js';
 import { createTask } from './creates/createTask.js';
@@ -14,6 +15,8 @@ export default defineApp({
 
   authentication,
   beforeRequest: [addHeaders],
+  // The files of a decision: dehydrated in the task outputs, downloaded only when a later step uses one.
+  hydrators: { attachmentFile },
 
   triggers: {
     [taskFinished.key]: taskFinished,

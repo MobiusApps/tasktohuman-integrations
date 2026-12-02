@@ -1,0 +1,6 @@
+{
+  "label": "Download an Attachment",
+  "description": "Downloads a file a person sent with their decision, for the next modules (email, cloud storage).",
+  "typeId": 4,
+  "connection": "tasktohuman"
+}

@@ -14,6 +14,9 @@ Status: 1.0.0, not available in Zapier yet. Not published to npm (`"private": tr
 | Action **Cancel Task** | `cancel_task` | `POST /v1/tasks/{id}/cancel`. A task that already finished is returned as it is with `cancelled: false`. |
 | Search **Find Task** | `find_task` | `GET /v1/tasks/{id}`; "nothing found" for a task of another workspace or of the other mode. |
 
+Task Finished, Create Task and Wait for Decision and Find Task also return the files the person sent with the
+decision, ready for the next step: see [Files](#files).
+
 ## Connecting
 
 The connection signs in to TaskToHuman (OAuth 2 with PKCE): Zapier opens TaskToHuman's consent page, where you choose
@@ -39,6 +42,9 @@ read -rs S && npx zapier-platform env:set 1.0.0 CLIENT_ID=zapier "CLIENT_SECRET=
 npx zapier-platform describe   # shows the OAuth redirect URI
 ```
 
+Before submitting the app for publishing, make the last test run of Task Finished (and of Find Task) in Zap History a
+task with a file attached: Zapier's check T004 compares the static sample's keys, which include a file, with that run.
+
 Copy the redirect URI that `describe` shows into TaskToHuman admin → Settings → "Zapier redirect addresses"
 (`connectors.zapier_redirect_uris`). The URI changes when Zapier publishes the app: add the new line and keep the old
 one until the published version is live.
@@ -62,6 +68,20 @@ default action applied).
 pages of 25 finished tasks (about 200 per 30 minutes per Zap); above that, point a task type's callback URL at
 **Webhooks by Zapier → Catch Hook** and confirm each task with **Find Task** before anything that matters. Tasks that
 finished before the Zap was turned on are not replayed.
+
+## Files
+
+When a task type asks for files, the person's files come with the decision as line items
+(`decision__attachments[]file`, `decision__attachments[]name`, …): File, File Name, File Type, File Size (Bytes), File
+Field, File ID, File SHA-256 and File Removed. Map **File** into any later step that takes a file (an email attachment, Google Drive, Dropbox…).
+
+**File** is a Zapier dehydrated file: nothing is downloaded until a later step uses it. Zapier then runs the app's
+`attachmentFile` hydrator, which downloads it from `GET /v1/tasks/{id}/attachments/{attachmentId}` with the
+connection's access token and streams the response to Zapier (`z.stashFile`) with its name (a very long one is
+shortened under Zapier's limit, keeping the extension) and type. The request is built from the
+task ID and the file ID only (both must be UUIDs), never from the `url` in the data. Files are up to about 25 MB and are
+not virus-scanned. A file removed to fit the organization's storage allowance stays listed with File Removed true and
+has no File; a step that still asks for it stops with a message that says so.
 
 ## Out of credits
 
@@ -113,6 +133,8 @@ These are checked only by an acceptance run in Zapier itself, not by the tests:
 - what Zapier does with an error thrown in `performResume` (the app throws when the task is not finished yet), and
   what it answers to a second callback on a step that already resumed;
 - whether Zapier's check T001 needs a live run of Create Task and Wait for Decision;
+- files: that Zapier runs the `attachmentFile` hydrator when a later step uses **File**, with the connection's
+  refreshed token, and shows a removed file's message on that step; and how a Zap maps several files (line items);
 - the sign-in itself: that Zapier's PKCE uses S256 (TaskToHuman accepts only S256), and that a refresh refused with
   `invalid_grant` makes Zapier ask the user to reconnect.
 

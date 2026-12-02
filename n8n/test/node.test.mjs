@@ -26,7 +26,7 @@ test('the description: one credential, usable as a tool, the restart webhook is 
 	assert.equal(d.webhooks[0].httpMethod, 'POST');
 	assert.equal(d.webhooks[0].restartWebhook, true);
 	const operation = d.properties.find((p) => p.name === 'operation');
-	assert.deepEqual(operation.options.map((o) => o.value).sort(), ['cancel', 'create', 'get', 'getAll', 'sendAndWait']);
+	assert.deepEqual(operation.options.map((o) => o.value).sort(), ['cancel', 'create', 'downloadAttachment', 'get', 'getAll', 'sendAndWait']);
 });
 
 test('Create posts the body with the default Idempotency-Key and returns the task', async () => {

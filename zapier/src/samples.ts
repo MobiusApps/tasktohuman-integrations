@@ -26,6 +26,28 @@ export const resolvedTask = {
   payload_sha256: '77d21b5d074a3fa4dca6ed88891f798696041c64eca3e26e7d5d3a7f91d747ef',
 };
 
+/**
+ * A file sent with a decision (PublicAttachmentView), as this app returns it: with `file`, the file itself for later
+ * steps (Zapier downloads it only when a step uses it). Not in the fixtures: test/samples.test.mjs checks its keys
+ * against the OpenAPI schema instead.
+ */
+export const sampleAttachment = {
+  id: '01a1e3a8-0b6e-7c1d-9f0a-3c5d2e8b4a11',
+  field: 'photo',
+  name: 'damage.jpg',
+  size: 482113,
+  content_type: 'image/jpeg',
+  sha256: '9f2c4e1a7b3d5f60812e4c9a0b7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d',
+  url: 'https://api.tasktohuman.com/v1/tasks/01a1e3a7-6489-7106-aa3a-c976287f9999/attachments/01a1e3a8-0b6e-7c1d-9f0a-3c5d2e8b4a11',
+  file: 'SAMPLE FILE',
+};
+
+/** The finished task of the samples, with one file sent with the decision. */
+export const resolvedTaskWithFile = {
+  ...resolvedTask,
+  decision: { ...resolvedTask.decision, attachments: [sampleAttachment] },
+};
+
 /** fixtures/api/create.json: a task just created. */
 export const createdTask = {
   id: '01a1e3a7-6489-7106-aa3a-c976287f9999',
@@ -83,7 +105,25 @@ export const taskOutputFields = [
   { key: 'decision__reason', label: 'Expiry Reason' },
 ];
 
+/**
+ * The files of a decision, as line items (Zapier's `{{parent}}[]{{key}}` form for line-item fields). `file` is the file
+ * itself, for a later step's file field.
+ */
+export const attachmentOutputFields = [
+  { key: 'decision__attachments[]file', label: 'File', type: 'file' as const },
+  { key: 'decision__attachments[]name', label: 'File Name' },
+  { key: 'decision__attachments[]content_type', label: 'File Type' },
+  { key: 'decision__attachments[]size', label: 'File Size (Bytes)', type: 'integer' as const },
+  { key: 'decision__attachments[]field', label: 'File Field' },
+  { key: 'decision__attachments[]id', label: 'File ID' },
+  { key: 'decision__attachments[]sha256', label: 'File SHA-256' },
+  { key: 'decision__attachments[]removed', label: 'File Removed', type: 'boolean' as const },
+];
+
+/** The outputs of an operation that returns a finished task: the common paths and the decision's files. */
+export const finishedTaskOutputFields = [...taskOutputFields, ...attachmentOutputFields];
+
 /** The trigger's de-duplication key: id and finished_at together, so a task reopened and finished again triggers again. */
-export const triggerOutputFields = taskOutputFields.map((field) =>
+export const triggerOutputFields = finishedTaskOutputFields.map((field) =>
   field.key === 'id' || field.key === 'finished_at' ? { ...field, primary: true } : field,
 );

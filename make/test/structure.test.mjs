@@ -91,7 +91,7 @@ test('the connection is an OAuth 2 sign-in with no parameters, PKCE S256 and a r
 test('every module has metadata, api, parameters, expect, interface and samples; triggers use static parameters', () => {
 	const modules = app.of('modules');
 	assert.deepEqual(modules.map((m) => m.name).sort(), [
-		'cancelTask', 'createTask', 'getTask', 'makeApiCall', 'searchTasks', 'watchFinishedTasks', 'watchFinishedTasksInstant',
+		'cancelTask', 'createTask', 'downloadAttachment', 'getTask', 'makeApiCall', 'searchTasks', 'watchFinishedTasks', 'watchFinishedTasksInstant',
 	]);
 	for (const m of modules) {
 		for (const s of ['meta', 'api', 'parameters', 'expect', 'interface', 'samples']) assert.notEqual(m[s], undefined, `${m.name}: ${s} missing`);
@@ -107,7 +107,7 @@ test('every module has metadata, api, parameters, expect, interface and samples;
 test('module types are as intended', () => {
 	const types = Object.fromEntries(app.of('modules').map((m) => [m.name, m.meta.typeId]));
 	assert.deepEqual(types, {
-		cancelTask: TYPE.action, createTask: TYPE.action, getTask: TYPE.action, makeApiCall: TYPE.universal,
+		cancelTask: TYPE.action, createTask: TYPE.action, downloadAttachment: TYPE.action, getTask: TYPE.action, makeApiCall: TYPE.universal,
 		searchTasks: TYPE.search, watchFinishedTasks: TYPE.trigger, watchFinishedTasksInstant: TYPE.instant,
 	});
 	assert.equal(Object.values(types).filter((t) => t === TYPE.universal).length, 1, 'exactly one universal module (a review prerequisite)');
@@ -200,6 +200,64 @@ test('Create a Task: task type select with nested fields, the intended inputs, n
 	assert.equal(fields.iterate, '{{body.fields}}');
 	assert.equal(fields.wrapper[0].name, 'payload');
 	assert.equal(fields.wrapper[0].type, 'collection');
+});
+
+test('Download an Attachment: two UUID inputs, the task read then the file, the file in Make\'s shape', () => {
+	const m = app.get('modules', 'downloadAttachment');
+	assert.deepEqual(m.expect.map((p) => [p.name, p.type, p.required]), [['task_id', 'text', true], ['attachment_id', 'text', true]]);
+	const [read, download] = m.api;
+	assert.equal(read.url, '/v1/tasks/{{encodeURL(lower(parameters.task_id))}}');
+	assert.equal(read.method, 'GET');
+	assert.deepEqual(Object.keys(read.response.temp).sort(), ['content_type', 'field', 'name', 'sha256', 'size']);
+	for (const [key, value] of Object.entries(read.response.temp)) {
+		// The API's ids are lower case; the UUID pattern accepts upper case too, so the filter compares lower-cased.
+		assert.equal(value, `{{first(map(body.decision.attachments, '${key}', 'id', lower(parameters.attachment_id)))}}`, `temp.${key}: the attachment with the id asked for`);
+	}
+	assert.equal(read.response.output, undefined, 'the task read only fills temp');
+	assert.equal(download.url, '/v1/tasks/{{encodeURL(lower(parameters.task_id))}}/attachments/{{encodeURL(lower(parameters.attachment_id))}}', 'built from the two ids, never from the url in the data');
+	for (const [path, value] of strings(m.api)) {
+		for (const [, inner] of value.matchAll(/\{\{(.*?)\}\}/g)) {
+			if (/parameters\.(task_id|attachment_id)/.test(inner)) assert.match(inner, /lower\(parameters\.(task_id|attachment_id)\)/, `${path}: ${inner} compares or sends the id lower-cased`);
+		}
+	}
+	assert.equal(download.method, 'GET');
+	assert.deepEqual(download.response.type, { '*': 'json', '200-299': 'binary' });
+	// Module-level response.error may replace the base's entries (Make's docs do not promise a merge): repeat the 401.
+	assert.deepEqual(download.response.error['401'], app.base.response.error['401'], 'the 401 entry is the base\'s, word for word');
+	assert.equal(download.response.output.data, '{{body}}');
+	assert.equal(download.response.output.fileName, '{{temp.name}}');
+	assert.equal(download.response.error['410'].type, 'DataError');
+	assert.match(download.response.error['410'].message, /removed to fit the organization's storage allowance/);
+	const byName = Object.fromEntries(m.interface.map((f) => [f.name, f]));
+	assert.deepEqual([byName.fileName.type, byName.fileName.semantic], ['filename', 'file:name']);
+	assert.deepEqual([byName.data.type, byName.data.semantic], ['buffer', 'file:data']);
+	assert.deepEqual(Object.keys(download.response.output).sort(), Object.keys(byName).sort(), 'every output is in the interface');
+});
+
+test('Download an Attachment refuses a malformed id, a URL or a path before any request (the UUID pattern)', () => {
+	const m = app.get('modules', 'downloadAttachment');
+	const good = '01a1e3a8-0b6e-7c1d-9f0a-3c5d2e8b4a11';
+	const bad = ['', 'not-a-uuid', `https://evil.example.test/v1/tasks/${good}/attachments/${good}`, `${good}/attachments/${good}`, `../../${good}`, `${good}?x=1`, `${good}#`, ` ${good}`, `${good}\n`, '..'];
+	for (const p of m.expect) {
+		const pattern = new RegExp(p.validate.pattern);
+		assert.ok(pattern.test(good), p.name);
+		assert.ok(pattern.test(good.toUpperCase()), `${p.name}: upper case`);
+		for (const value of bad) assert.ok(!pattern.test(value), `${p.name}: ${JSON.stringify(value)} must be refused`);
+	}
+});
+
+test('every object-valued response.type has the "*" wildcard (Make: it should always be present)', () => {
+	let seen = 0;
+	for (const c of app.components) {
+		for (const [i, r] of (Array.isArray(c.api) ? c.api : c.api ? [c.api] : []).entries()) {
+			const type = r?.response?.type;
+			if (type && typeof type === 'object') {
+				seen += 1;
+				assert.ok('*' in type, `${c.kind}/${c.name}/api[${i}]: response.type needs a "*" entry`);
+			}
+		}
+	}
+	assert.ok(seen >= 1);
 });
 
 test('the files the README promises exist, and the licence is MIT', () => {

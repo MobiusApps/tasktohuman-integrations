@@ -1,0 +1,22 @@
+[
+  {
+    "name": "task_id",
+    "type": "text",
+    "label": "Task ID",
+    "required": true,
+    "validate": {
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "help": "The task's ID (Task ID of a task module or trigger). A task of this connection's workspace and mode only."
+  },
+  {
+    "name": "attachment_id",
+    "type": "text",
+    "label": "Attachment ID",
+    "required": true,
+    "validate": {
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "help": "The ID of one of the task's Decision > Attachments. To download every file, put an Iterator on Decision > Attachments before this module."
+  }
+]

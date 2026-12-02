@@ -84,21 +84,22 @@ signed callback instead of polling.
 | --- | --- | --- |
 | `n8n-nodes-tasktohuman` (npm) | [`n8n`](n8n) | [0.1.0 on npm](https://www.npmjs.com/package/n8n-nodes-tasktohuman) |
 
-A TaskToHuman node for n8n (create a task, create one and wait for the decision, get, list and cancel tasks) and a
-trigger that starts a workflow when a task finishes. No runtime dependencies (n8n's rule for community nodes); it
+A TaskToHuman node for n8n (create a task, create one and wait for the decision, get, list and cancel tasks, download
+a file sent with a decision as binary data) and a trigger that starts a workflow when a task finishes. No runtime dependencies (n8n's rule for community nodes); it
 calls `/v1` through n8n's own HTTP helpers. Install, credentials and every operation: [n8n/README.md](n8n/README.md).
 
 ## Zapier app
 
 A Zapier CLI app in [`zapier`](zapier) (1.0.0, not available in Zapier yet; MIT): trigger Task Finished; actions
-Create Task, Create Task and Wait for Decision, Cancel Task; search Find Task. Connecting, operations and development:
+Create Task, Create Task and Wait for Decision, Cancel Task; search Find Task. The files sent with a decision come as
+line items with a file field that later steps can use (downloaded only when a step uses it). Connecting, operations and development:
 [zapier/README.md](zapier/README.md).
 
 ## Make app
 
 A Make custom app in [`make`](make) (1.0.0, not available in Make yet; MIT), kept as component files with an upload
-script: Create a Task, Get a Task, Cancel a Task, Search Tasks, Watch Finished Tasks (polling and instant), Make an API
-Call. Modules, tests and what only Make can prove: [make/README.md](make/README.md).
+script: Create a Task, Get a Task, Cancel a Task, Search Tasks, Watch Finished Tasks (polling and instant), Download an
+Attachment (a file sent with a decision, in Make's file shape), Make an API Call. Modules, tests and what only Make can prove: [make/README.md](make/README.md).
 
 ## GitHub Action
 

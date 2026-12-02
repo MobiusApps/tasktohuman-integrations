@@ -4,7 +4,8 @@ The [TaskToHuman](https://tasktohuman.com) community node for [n8n](https://n8n.
 person (by email, with a secure link) and gives your workflow their decision: approved, rejected, edited, done or
 handed back, or what happened when nobody answered in time.
 
-- **TaskToHuman** node: create a task, create one and **wait for the decision**, get a task, list tasks, cancel a task.
+- **TaskToHuman** node: create a task, create one and **wait for the decision**, get a task, list tasks, cancel a task,
+  **download a file** a person sent with their decision.
 - **TaskToHuman Trigger**: start a workflow when a task finishes.
 
 ## Installation
@@ -13,7 +14,8 @@ handed back, or what happened when nobody answered in time.
 **Install**. (Or, in the n8n folder, `npm install n8n-nodes-tasktohuman` and restart n8n.) See n8n's
 [community nodes installation guide](https://docs.n8n.io/integrations/community-nodes/installation/).
 
-**n8n Cloud:** available once n8n has verified the node.
+**n8n Cloud:** available once n8n has verified the node. A new version of a verified community node reaches
+verified users only after n8n reviews it, which can take up to four weeks.
 
 Built against n8n 2.47 (`n8n-workflow` 2.47.0). "Create and Wait for Decision" needs an n8n with signed resume URLs
 (`getSignedResumeUrl`) on its default execution engine; older versions are not tested.
@@ -99,6 +101,23 @@ Do not use this operation from an AI agent tool call: the agent would wait as lo
 Before, Finished After (only finished tasks, oldest finished first). **Return All** pages through every result;
 otherwise **Limit** sets how many.
 
+### Download Attachment
+
+A file the person sent with their decision, as n8n binary data for the next nodes (send it by email, upload it to
+cloud storage…). The task, the trigger and Create and Wait for Decision list the files in `decision.attachments`.
+
+- **Task ID** and **Attachment ID** (the `id` of an entry of `decision.attachments`). For every file of a task, put a
+  **Split Out** node on `decision.attachments` first. Both must be TaskToHuman IDs (UUIDs): anything else, such as a
+  URL or a path, stops the node before any request.
+- **Put Output File in Field:** the binary property that gets the file (default `data`).
+
+The node reads the task (`GET /v1/tasks/{id}`) for the file's name and type, then downloads it with
+`GET /v1/tasks/{id}/attachments/{attachmentId}`, both built from the two IDs, never from the `url` in the data. The
+output item has the file in the binary field and the file's details (`id`, `field`, `name`, `size`, `content_type`,
+`sha256`, `task_id`) in its JSON. Files are up to about 25 MB and are not virus-scanned. A file removed to fit the
+organization's storage allowance (`removed: true`) stops with `410 attachment_removed` and says so; an ID that is not
+one of the task's files stops before the download.
+
 ### Cancel
 
 `POST /v1/tasks/{id}/cancel`. Outputs the task with `cancelled: true`; if it had already finished, the task as it is
@@ -128,7 +147,7 @@ node, and confirm each decision with **Get** before acting (n8n's Webhook node c
 
 The node shows TaskToHuman's own message and a hint: check the API key (401), billing limits (402), a feature your
 plan lacks or an inactive workspace (403), a task of another workspace or of the other key mode (404), an Idempotency
-Key reused with other values (409), nobody available to take the task (422), the rate limit with `Retry-After` (429:
+Key reused with other values (409), a file removed to fit the storage allowance (410), nobody available to take the task (422), the rate limit with `Retry-After` (429:
 turn on **Retry On Fail**), or that a retry is safe (5xx). With **Continue On Fail**, the item carries `error`, `code`
 and `status`.
 

@@ -12,5 +12,8 @@ new module and the old one is hidden.
 - Modules: Create a Task (the task type's fields, approvers for open steps, deadline, urgency, callback URL,
   Idempotency Key), Get a Task, Cancel a Task, Search Tasks, Watch Finished Tasks (polling),
   Watch Finished Tasks (Instant), Make an API Call.
+- Module Download an Attachment: one file a person sent with a decision, by task ID and attachment ID (both UUIDs), as
+  File Name and Data for the next modules, with its field, size, type and SHA-256. A removed file stops with a
+  DataError that says so.
 - A refusal for credits (402 `not_enough_credits`) says what the task needs, what is free and held, the reason and
   how the organization gets credits; other 402 codes keep the API's message.

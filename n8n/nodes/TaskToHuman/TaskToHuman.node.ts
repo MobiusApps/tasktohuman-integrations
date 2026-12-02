@@ -15,7 +15,9 @@ import { decisionWebhooks, operationProperty, taskProperties } from './descripti
 import {
 	CREDENTIAL,
 	describeFailure,
+	dispositionFilename,
 	request,
+	requestFile,
 	requestRaw,
 	toNodeApiError,
 	type Task,
@@ -88,6 +90,9 @@ export class TaskToHuman implements INodeType {
 					result = await request.call(this, 'GET', `/v1/tasks/${taskIdPath.call(this, i)}`, { itemIndex: i });
 				} else if (operation === 'cancel') {
 					result = await cancel.call(this, i);
+				} else if (operation === 'downloadAttachment') {
+					output.push({ ...(await downloadAttachment.call(this, i)), pairedItem: { item: i } });
+					continue;
 				} else {
 					throw new NodeOperationError(this.getNode(), `The operation "${operation}" is not known.`, {
 						itemIndex: i,
@@ -206,6 +211,47 @@ function taskIdPath(this: IExecuteFunctions, i: number): string {
 	const id = (this.getNodeParameter('taskId', i, '') as string).trim();
 	if (id === '') throw new NodeOperationError(this.getNode(), 'Fill in the Task ID.', { itemIndex: i });
 	return encodeURIComponent(id);
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** An id that goes into a download path: a UUID, or the node stops before any request. */
+function uuidParameter(this: IExecuteFunctions, name: string, label: string, i: number): string {
+	const value = this.getNodeParameter(name, i, '');
+	const id = typeof value === 'string' ? value.trim() : '';
+	if (!UUID.test(id)) {
+		throw new NodeOperationError(this.getNode(), `The ${label} is not a TaskToHuman ID (a UUID).`, {
+			itemIndex: i,
+			description: `Map the "id" field: of the task for Task ID, of an entry of decision.attachments for Attachment ID.`,
+		});
+	}
+	return id;
+}
+
+/**
+ * Download Attachment: reads the task for the file's name and type, then downloads the file. Both requests are built
+ * from the two ids (UUIDs), never from the `url` in the data.
+ */
+async function downloadAttachment(this: IExecuteFunctions, i: number): Promise<INodeExecutionData> {
+	const taskId = uuidParameter.call(this, 'taskId', 'Task ID', i);
+	const attachmentId = uuidParameter.call(this, 'attachmentId', 'Attachment ID', i);
+	const binaryProperty = (this.getNodeParameter('binaryPropertyName', i, 'data') as string).trim() || 'data';
+
+	const task = (await request.call(this, 'GET', `/v1/tasks/${taskId}`, { itemIndex: i })) as Task;
+	const list = Array.isArray(task.decision?.attachments) ? (task.decision.attachments as IDataObject[]) : [];
+	const attachment = list.find((entry) => typeof entry.id === 'string' && entry.id.toLowerCase() === attachmentId.toLowerCase());
+	if (!attachment) {
+		throw new NodeOperationError(this.getNode(), 'This task has no file with that Attachment ID.', {
+			itemIndex: i,
+			description: "Map the \"id\" of an entry of the task's decision.attachments.",
+		});
+	}
+
+	const { content, headers } = await requestFile.call(this, `/v1/tasks/${taskId}/attachments/${attachmentId}`, i);
+	const name = typeof attachment.name === 'string' && attachment.name !== '' ? attachment.name : dispositionFilename(headers);
+	const type = typeof attachment.content_type === 'string' && attachment.content_type !== '' ? attachment.content_type : undefined;
+	const binary = await this.helpers.prepareBinaryData(content, name, type);
+	return { json: { ...attachment, task_id: taskId }, binary: { [binaryProperty]: binary } };
 }
 
 /** Cancel; a task that already finished is returned as it is, with cancelled: false (a race, not a failure). */
