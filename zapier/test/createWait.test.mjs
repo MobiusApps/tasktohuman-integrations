@@ -71,7 +71,7 @@ test('a repeat run with the same Idempotency Key (a new callback URL, so a confl
 
 test('the waiting create\'s Idempotency Key help says a repeat run stops instead of waiting', () => {
   const field = create.inputFields.find((entry) => entry.key === 'idempotency_key');
-  assert.match(field.helpText, /stops a second task being created.*stops with an error instead of waiting/);
+  assert.match(field.helpText, /repeat run stops with an error/);
   assert.doesNotMatch(field.helpText, /returns the first task/);
 });
 

@@ -24,8 +24,7 @@ export const findTask = defineSearch({
         key: 'task_id',
         label: 'Task ID',
         required: true,
-        helpText:
-          'The task\'s ID. Nothing is found for a task of another workspace, or of the other mode: a test connection sees only test tasks, a live connection only live ones.',
+        helpText: 'The ID of a task in this connection\'s workspace and mode.',
       },
     ],
     perform,

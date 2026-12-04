@@ -18,7 +18,7 @@ export const titleInput = {
   key: 'title',
   label: 'Title',
   required: false,
-  helpText: 'Up to 200 characters; the task type\'s name when empty. Shown in notifications and not encrypted: keep sensitive data out of it.',
+  helpText: 'Shown in notifications. Keep sensitive data out of it.',
 };
 
 export const deadlineInput = {
@@ -26,7 +26,7 @@ export const deadlineInput = {
   label: 'Deadline (Minutes)',
   type: 'integer' as const,
   required: false,
-  helpText: '1 to 525600 (a year). The task type\'s default action applies when it passes. Empty: the task type\'s deadline.',
+  helpText: 'Minutes until the task type\'s default action applies. Empty: the task type\'s deadline.',
 };
 
 export const urgentInput = {
@@ -34,22 +34,21 @@ export const urgentInput = {
   label: 'Urgent',
   type: 'boolean' as const,
   required: false,
-  helpText: 'Marks the task as urgent in the app; its email subjects start with [Urgent]. It never changes a deadline.',
+  helpText: 'Marks the task as urgent.',
 };
 
 export const callbackInput = {
   key: 'callback_url',
   label: 'Callback URL',
   required: false,
-  helpText: 'Where TaskToHuman sends the decision for this task, instead of the task type\'s callback URL. A public https address.',
+  helpText: 'A public https address that receives the decision.',
 };
 
 export const idempotencyInput = {
   key: 'idempotency_key',
   label: 'Idempotency Key',
   required: false,
-  helpText:
-    'A value that names this request, such as an order id. Sending the same value again returns the first task instead of asking twice.',
+  helpText: 'A unique value, such as an order ID, that prevents duplicate tasks.',
 };
 
 /**
@@ -75,8 +74,7 @@ export const createTask = defineCreate({
   noun: 'Task',
   display: {
     label: 'Create Task',
-    description:
-      'Creates a task for a person and returns at once. To act on the answer, use Create Task and Wait for Decision, or a second Zap that starts with Task Finished.',
+    description: 'Creates a task for a person and returns at once.',
   },
   operation: {
     inputFields: [

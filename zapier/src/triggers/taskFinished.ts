@@ -132,8 +132,7 @@ export const taskFinished = defineTrigger({
         type: 'boolean',
         required: false,
         default: 'true',
-        helpText:
-          'Starts when a task finishes. Zapier checks every 1 to 15 minutes, depending on your Zapier plan. Act only when "decision automatic" is false: when it is true, nobody decided (the deadline passed or the task type\'s default action applied). Set this to false to leave those out.',
+        helpText: 'Include finishes where nobody decided (deadline or default action). Turn off to skip those.',
       },
     ],
     perform,

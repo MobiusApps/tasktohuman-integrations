@@ -51,26 +51,23 @@ export const createTaskWait = defineCreate({
   noun: 'Task',
   display: {
     label: 'Create Task and Wait for Decision',
-    description:
-      'Creates a task for a person and pauses the Zap until they decide (up to 30 days), then continues with the decision.',
+    description: 'Creates a task and waits for the person\'s decision (up to 30 days).',
   },
   operation: {
     inputFields: [
       {
         key: 'wait_help',
         type: 'copy',
-        helpText:
-          'This step pauses the Zap until a person decides, for up to 30 days. Set a deadline shorter than 30 days, or use Create Task and the Task Finished trigger in a second Zap.',
+        helpText: 'Pauses until a person decides, for up to 30 days.',
       },
       taskTypeInput,
       titleInput,
       taskTypeInputFields,
-      { ...deadlineInput, helpText: '1 to 43200 (30 days, the longest Zapier waits). Empty: the task type\'s deadline, which must be 30 days or less.' },
+      { ...deadlineInput, helpText: '1 to 43200 (30 days). Empty: the task type\'s deadline.' },
       urgentInput,
       {
         ...idempotencyInput,
-        helpText:
-          'A value that names this request, such as an order id. It stops a second task being created: a repeat run with the same value stops with an error instead of waiting.',
+        helpText: 'A unique value, such as an order ID. A repeat run stops with an error.',
       },
     ],
     perform,
