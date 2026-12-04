@@ -218,7 +218,13 @@ registries add their own protection: a version can be published only once.
 
 A run by hand on `main` chooses with its `publish` input: `no` (default: test only), `auto` (as a push does), or
 `npm`, `pypi`, `both`, `n8n` (exactly those packages, without asking the registries; the changelog check still
-applies).
+applies), or `zapier` (the Zapier app only).
+
+The Zapier app is pushed to Zapier by the `publish-zapier` job, on the self-hosted runner, after every package job
+passed: on a push to `main` that changes `zapier/src`, `zapier/package.json` or `zapier/package-lock.json`, and on a
+run by hand with `publish` = `zapier`. It builds the app without a Zapier login and uploads it as the version in
+`zapier/package.json`, with the deploy key in the `zapier` environment's secret `ZAPIER_DEPLOY_KEY` (set-up and what
+stays by hand: [zapier/README.md](zapier/README.md), "Owner setup"). `auto` on a run by hand does not push it.
 
 ### Releases on GitHub
 

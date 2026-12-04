@@ -6,6 +6,8 @@
 # on its registry, and the publish jobs upload those, after every package job passed. A run started by hand on main
 # chooses with the "publish" input. Each publish job waits for its protected environment's approval, if it has a
 # reviewer.
+# The Zapier app (README, "Zapier app"): a push to main that changes the app's code or version, or a run by hand with
+# publish = zapier, builds it and uploads it to Zapier as the version in zapier/package.json (publish-zapier).
 #
 # Every job runs on the project's self-hosted runner (README, "CI"). The package jobs skip pull requests from forks
 # (the `if:` on each); a maintainer runs a fork's changes only after reviewing them.
@@ -16,10 +18,10 @@ on:
     inputs:
       publish:
         # auto: the packages whose version is not yet on the registry (as a push does); no: nothing; npm, pypi, both,
-        # n8n: exactly those packages (a registry refuses a version it already has).
+        # n8n: exactly those packages (a registry refuses a version it already has); zapier: the Zapier app only.
         description: "Also publish the tested packages (main only, after the environment's approval)"
         type: choice
-        options: ["no", "auto", "npm", "pypi", "both", "n8n"]
+        options: ["no", "auto", "npm", "pypi", "both", "n8n", "zapier"]
         default: "no"
   # Automatic runs: every push to main and every pull request that touches a package, the API description, the
   # fixtures or the CI itself. A push to main publishes as "auto" does; a pull request never publishes.
@@ -243,12 +245,15 @@ jobs:
 
   zapier-app:
     # The Zapier CLI app (zapier/): frozen install, lint, typecheck, tests (they build first) and Zapier's local schema
-    # validation, which needs no Zapier login and no network. Nothing is published: maintainers push to Zapier by hand.
+    # validation, which needs no Zapier login and no network. Nothing is published here; the last step only decides
+    # whether publish-zapier runs.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64, tasktohuman]
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      publish: ${{ steps.publish.outputs.publish }}
     defaults:
       run:
         working-directory: zapier
@@ -256,6 +261,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The whole history: the last step compares with the commit main was at before this push.
+          fetch-depth: 0
 
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -281,6 +288,30 @@ jobs:
 
       - name: Validate (zapier-platform validate --without-style, local only)
         run: npm run validate
+
+      # On main of this repository only: a run by hand with publish = zapier, or a push that changed what Zapier runs
+      # (the code, the version, the dependencies). A push whose earlier commit is unknown here (a forced push) counts
+      # as changed.
+      - name: Does this run publish to Zapier?
+        id: publish
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          MODE: ${{ inputs.publish }}
+        run: |
+          publish=false
+          if [[ "$GITHUB_REPOSITORY" == "MobiusApps/tasktohuman-integrations" && "$GITHUB_REF" == "refs/heads/main" ]]; then
+            if [[ "$EVENT" == "workflow_dispatch" ]]; then
+              [[ "$MODE" == "zapier" ]] && publish=true
+            elif [[ "$EVENT" == "push" ]]; then
+              if ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null \
+                || ! git diff --quiet "$BEFORE" HEAD -- src package.json package-lock.json; then
+                publish=true
+              fi
+            fi
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Publish to Zapier: $publish"
 
   make-app:
     # The Make custom app (make/): frozen install (Ajv only, for Make's editor schemas), then the structural, contract,
@@ -373,7 +404,7 @@ jobs:
             --arg n8n "$(jq -r .version n8n/package.json)" \
             --arg zapier "$(jq -r .version zapier/package.json)" \
             --arg make "$(jq -r .version make/package.json)" \
-            '[["TypeScript SDK (@tasktohuman/sdk)", $ts], ["Python SDK (tasktohuman)", $py], ["n8n node (n8n-nodes-tasktohuman)", $n8n], ["Zapier app (not published by this release)", $zapier], ["Make app (not uploaded by this release)", $make], ["Licence", "Apache-2.0 (SDKs), MIT (n8n node, Zapier app, Make app)"]]')"
+            '[["TypeScript SDK (@tasktohuman/sdk)", $ts], ["Python SDK (tasktohuman)", $py], ["n8n node (n8n-nodes-tasktohuman)", $n8n], ["Zapier app (pushed to Zapier by its own job, not by this release)", $zapier], ["Make app (not uploaded by this release)", $make], ["Licence", "Apache-2.0 (SDKs), MIT (n8n node, Zapier app, Make app)"]]')"
           export RELEASE_FACTS
           python3 -I -B .github/scripts/github_release.py repo "$RUNNER_TEMP"/packages/*
 
@@ -406,7 +437,8 @@ jobs:
       - name: Plan
         id: plan
         env:
-          PUBLISH_MODE: ${{ github.event_name == 'push' && 'auto' || inputs.publish }}
+          # "zapier" is not a registry package: the plan then publishes nothing (publish-zapier decides for itself).
+          PUBLISH_MODE: ${{ github.event_name == 'push' && 'auto' || (inputs.publish == 'zapier' && 'no' || inputs.publish) }}
         run: python3 -I -B .github/scripts/publish_plan.py .
 
   # Publishes the tarball the sdk-typescript job built and tested, when the plan says so (on main only, after every
@@ -531,6 +563,62 @@ jobs:
           # Empty when the secret is not set: npm then uses trusted publishing.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish "$RUNNER_TEMP"/pack/*.tgz --access public --provenance --ignore-scripts
+
+  # Builds the Zapier app and uploads it to Zapier as the version in zapier/package.json (what `zapier-platform push`
+  # does by hand), when the zapier-app job says so (on main only, after every package job passed), and only after the
+  # "zapier" environment's reviewer approves, if it has one. The build needs no login and runs without the deploy key;
+  # only the upload step gets the environment secret ZAPIER_DEPLOY_KEY. Zapier accepts an upload over a version that
+  # is still private and refuses one over a version that was promoted: raise the version then. Not done here, by
+  # hand as before: the app's environment (`env:set`, the client secret), `promote` and `migrate`.
+  publish-zapier:
+    name: Push the Zapier app to Zapier
+    needs: [sdk-typescript, sdk-python, n8n-node, zapier-app, make-app]
+    if: needs.zapier-app.outputs.publish == 'true'
+    runs-on: [self-hosted, linux, x64, tasktohuman]
+    timeout-minutes: 15
+    concurrency:
+      group: publish-zapier
+      cancel-in-progress: false
+    environment:
+      name: zapier
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: zapier
+    env:
+      DISABLE_ZAPIER_ANALYTICS: "1"
+      NO_UPDATE_NOTIFIER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22.23.5
+          package-manager-cache: false
+
+      - name: Install (frozen lockfile, no install scripts)
+        run: npm ci --ignore-scripts
+
+      # The app id is no secret (it is in the app's OAuth redirect address); the file is what `zapier-platform
+      # register` writes.
+      - name: Build (no Zapier login)
+        run: |
+          printf '{"id":251929,"key":"App251929"}\n' > .zapierapprc
+          npx --no-install zapier-platform build
+
+      - name: Upload to Zapier
+        env:
+          ZAPIER_DEPLOY_KEY: ${{ secrets.ZAPIER_DEPLOY_KEY }}
+        run: |
+          if [[ -z "$ZAPIER_DEPLOY_KEY" ]]; then
+            echo "::error::The zapier environment has no ZAPIER_DEPLOY_KEY secret (README, Zapier app)."
+            exit 1
+          fi
+          npx --no-install zapier-platform upload
+          echo "Zapier app version $(jq -r .version package.json) uploaded to Zapier." >> "$GITHUB_STEP_SUMMARY"
 
   # n8n's own scanner on the version just published (the automated check of n8n's verification). A job of its own,
   # with no id-token and no environment: the scanner's dependencies are not pinned by a lockfile, so they must never

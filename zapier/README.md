@@ -38,9 +38,26 @@ hidden paste, so it never lands on disk or in the shell history:
 ```sh
 cd zapier
 npx zapier-platform push
-read -rs S && npx zapier-platform env:set 1.0.0 CLIENT_ID=zapier "CLIENT_SECRET=$S"; unset S
+read -rs S && [ -n "$S" ] && npx zapier-platform env:set 1.0.0 CLIENT_ID=zapier "CLIENT_SECRET=$S"; unset S
+npx zapier-platform env:get 1.0.0   # two rows; it prints the secret, mind the screen
 npx zapier-platform describe   # shows the OAuth redirect URI
 ```
+
+Without `CLIENT_SECRET` (an empty paste sets nothing) every sign-in ends in Zapier with "TaskToHuman refused the
+sign-in (invalid_client)".
+
+After the first push, CI pushes the app (`sdk-ci`, job `publish-zapier`, on the self-hosted runner): on a push to
+`main` that changes `src/`, `package.json` or `package-lock.json` here, and on a run by hand with `publish` =
+`zapier`. It needs one secret, a Zapier deploy key of its own (Zapier developer platform → Settings → Deploy keys),
+pasted hidden:
+
+```sh
+gh secret set ZAPIER_DEPLOY_KEY --env zapier --repo MobiusApps/tasktohuman-integrations
+```
+
+With a required reviewer on the `zapier` environment, each push to Zapier waits for approval in GitHub. CI uploads
+only: the environment above (`env:set`), `promote` and `migrate` stay by hand. Zapier refuses an upload over a
+promoted version: raise `version` in `package.json` first.
 
 Before submitting the app for publishing, make the last test run of Task Finished (and of Find Task) in Zap History a
 task with a file attached: Zapier's check T004 compares the static sample's keys, which include a file, with that run.
