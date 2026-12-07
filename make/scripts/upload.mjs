@@ -5,6 +5,10 @@
 //   MAKE_API_KEY=… MAKE_ZONE=eu2.make.com node scripts/upload.mjs --check   read only: what an upload would do
 //   node scripts/upload.mjs --dry-run                                      what would be sent, no request at all
 //   MAKE_API_KEY=… MAKE_ZONE=eu2.make.com node scripts/upload.mjs --set-common   paste the OAuth client secret (hidden)
+//   … node scripts/upload.mjs [--check] --update-only   as above, but stop before any change when no app of yours is found
+//
+// --update-only (CI, job publish-make): never creates an app. When no candidate is found, or MAKE_APP_NAME names an
+// app that is not among yours, it stops after the list call; the first upload, which creates the app, is done by hand.
 //
 // --set-common asks for TaskToHuman's Make client secret (admin → Secrets → oauth_make) with a hidden paste in the
 // terminal and stores { clientId: "make", clientSecret } as the connection's Common data, which the connection reads
@@ -14,7 +18,10 @@
 // MAKE_API_KEY: a Make API token with the scopes sdk-apps:read and sdk-apps:write (Profile → API → Add token).
 // MAKE_ZONE: the host of your Make organization as the address bar shows it, for example eu2.make.com or us2.make.com.
 // MAKE_APP_NAME (optional): the app's name in Make. An app of yours with that name is updated; when you have none, the
-//   app is created with that name. Without it the script finds the app itself (below).
+//   app is created with that name. Without it (or empty) the script finds the app itself (below).
+//
+// Unattended (CI, job publish-make): the default upload and --check never prompt and need no terminal; without
+// make/.makeapp the app is found among your apps as below.
 //
 // Finding the app: the script first lists your custom apps (GET /sdk/apps) and never guesses by asking for an app by
 // name: Make answers that for an app that is not yours with 403, not 404 (seen on a first real run; the reference
@@ -176,7 +183,7 @@ function chooseApp({ apps, meta, wanted, remembered, stateFile, zone }) {
 	const candidates = apps.filter((a) => a.label === meta.label || a.name === meta.name || a.name?.startsWith(`${meta.name}-`));
 	if (candidates.length === 1) return { name: candidates[0].name, existing: true };
 	if (candidates.length > 1) {
-		throw new UploadError(`Several of your apps could be this one:\n${describe(candidates)}\nChoose one: run again with MAKE_APP_NAME=<name>.`);
+		throw new UploadError(`Several of your apps could be this one:\n${describe(candidates)}\nChoose one: run again with MAKE_APP_NAME=<name> (in CI: set the variable MAKE_APP_NAME on the GitHub environment make).`);
 	}
 	return { name: meta.name, existing: false };
 }
@@ -256,7 +263,7 @@ export async function setCommon({ env = process.env, fetch = globalThis.fetch, l
 	const app = readApp(appDir);
 	const token = env.MAKE_API_KEY;
 	const zone = env.MAKE_ZONE;
-	const wanted = env.MAKE_APP_NAME;
+	const wanted = env.MAKE_APP_NAME || undefined; // empty counts as unset (CI passes an unset variable as '')
 	if (wanted !== undefined && !NAME.test(wanted)) throw new UploadError('MAKE_APP_NAME must be lowercase letters, digits and dashes, start with a letter and end with a letter or digit.');
 	if (!token) throw new UploadError('Set MAKE_API_KEY (a Make API token with sdk-apps:read and sdk-apps:write).');
 	if (!zone || !ZONE.test(zone)) throw new UploadError('Set MAKE_ZONE to your zone host, for example eu2.make.com.');
@@ -288,10 +295,10 @@ export async function setCommon({ env = process.env, fetch = globalThis.fetch, l
  * Runs the upload. `fetch`, `log` and `stateFile` are injectable for the tests. Returns the list of steps done.
  * `dryRun`: no request at all. `check`: only reads (lists), reports what an upload would change, writes nothing.
  */
-export async function upload({ env = process.env, fetch = globalThis.fetch, log = console.log, dryRun = false, check = false, appDir = APP_DIR, stateFile = STATE_FILE } = {}) {
+export async function upload({ env = process.env, fetch = globalThis.fetch, log = console.log, dryRun = false, check = false, updateOnly = false, appDir = APP_DIR, stateFile = STATE_FILE } = {}) {
 	const app = readApp(appDir);
 	const version = app.meta.version;
-	const wanted = env.MAKE_APP_NAME;
+	const wanted = env.MAKE_APP_NAME || undefined; // empty counts as unset (CI passes an unset variable as '')
 	if (wanted !== undefined && !NAME.test(wanted)) throw new UploadError('MAKE_APP_NAME must be lowercase letters, digits and dashes, start with a letter and end with a letter or digit.');
 	const steps = [];
 	const done = (text) => {
@@ -331,6 +338,14 @@ export async function upload({ env = process.env, fetch = globalThis.fetch, log 
 		const apps = ((await send('GET', LIST_APPS))?.apps ?? []).filter((a) => a && typeof a.name === 'string');
 		const state = readState(stateFile);
 		target = chooseApp({ apps, meta: app.meta, wanted, remembered: state[zone], stateFile, zone });
+		if (updateOnly && !target.existing) {
+			throw new UploadError(
+				`--update-only: ${wanted ? `MAKE_APP_NAME names ${wanted}, which is not among your ${apps.length} app(s) in ${zone}` : `no TaskToHuman app among your ${apps.length} app(s) in ${zone}`}; nothing was changed. ` +
+				'Check that MAKE_API_KEY and MAKE_ZONE belong to the Make account and zone that own the app, or set MAKE_APP_NAME (in CI: the variable on the GitHub environment make) to its name. ' +
+				'The first upload, which creates the app, is done by hand without --update-only.' +
+				(apps.length ? `\nYour apps:\n${describe(apps)}` : ''),
+			);
+		}
 		done(target.existing ? `found your app ${target.name} in ${zone}` : `no TaskToHuman app among your ${apps.length} app(s) in ${zone}: ${check ? 'an upload would create' : 'creating'} one`);
 		if (writes && target.existing && state[zone] !== target.name) {
 			writeFileSync(stateFile, `${JSON.stringify({ ...state, [zone]: target.name }, null, 2)}\n`);
@@ -420,12 +435,13 @@ export async function upload({ env = process.env, fetch = globalThis.fetch, log 
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
 	const args = process.argv.slice(2);
-	const unknown = args.filter((a) => !['--dry-run', '--check', '--set-common'].includes(a));
-	if (unknown.length || args.length > 1) {
-		console.error('Usage: node scripts/upload.mjs [--check | --dry-run | --set-common]');
+	const unknown = args.filter((a) => !['--dry-run', '--check', '--set-common', '--update-only'].includes(a));
+	const modes = args.filter((a) => a !== '--update-only');
+	if (unknown.length || modes.length > 1 || new Set(args).size !== args.length || (args.includes('--update-only') && modes.length && modes[0] !== '--check')) {
+		console.error('Usage: node scripts/upload.mjs [--check | --dry-run | --set-common]; --update-only goes with the upload or --check');
 		process.exitCode = 2;
 	} else {
-		const run = args.includes('--set-common') ? setCommon() : upload({ dryRun: args.includes('--dry-run'), check: args.includes('--check') });
+		const run = args.includes('--set-common') ? setCommon() : upload({ dryRun: args.includes('--dry-run'), check: args.includes('--check'), updateOnly: args.includes('--update-only') });
 		run.catch((error) => {
 			console.error(error instanceof UploadError ? error.message : `Upload stopped: ${error?.name ?? 'error'} (no response from Make; check your network and MAKE_ZONE).`);
 			process.exitCode = 1;

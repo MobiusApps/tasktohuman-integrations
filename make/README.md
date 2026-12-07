@@ -142,6 +142,37 @@ and never publishes anything; run it again after a change. Make may give a new a
 (not tracked by git). If you have several candidate apps, it lists them and stops: choose one with
 `MAKE_APP_NAME=<name>`. If Make refuses a call, the script prints Make's own message and code and the usual causes.
 
+### Owner setup (CI uploads)
+
+CI uploads the app (`sdk-ci`, job `publish-make`, on the self-hosted runner, after every package job passed): on a
+push to `main` that changes `app/` or `scripts/upload.mjs` here, and on a run by hand on `main` (Actions → sdk-ci →
+Run workflow) with `publish` = `make`, which is also how to retry an upload that failed or was rejected. It runs
+`node scripts/upload.mjs --check --update-only` (the log shows what will change), then
+`node scripts/upload.mjs --update-only`. Make has no staging: an upload changes the live app at once. CI never creates
+the app: the first upload, which creates it, is done by hand (above). Once:
+
+1. In Make (the zone of the app), your profile → **API** → **Add token**, with the scopes `sdk-apps:read` and
+   `sdk-apps:write`. Use the account that owns the TaskToHuman app.
+2. In GitHub, the repository → Settings → Environments → **New environment** `make`. Add a required reviewer there,
+   so each upload waits for approval in GitHub. Environment secrets (pasted hidden):
+
+   ```sh
+   gh secret set MAKE_API_KEY --env make --repo MobiusApps/tasktohuman-integrations   # the token from step 1
+   gh secret set MAKE_ZONE --env make --repo MobiusApps/tasktohuman-integrations      # for example eu2.make.com
+   ```
+
+3. Optional: the environment variable `MAKE_APP_NAME` (Settings → Environments → make → Environment variables; a
+   secret of that name works too) with the app's name in Make, as **Custom apps** shows it. CI has no `make/.makeapp`,
+   so without it the script picks the one app of the token's account labelled TaskToHuman or named `tasktohuman` /
+   `tasktohuman-…`. If several match, or none does, or `MAKE_APP_NAME` names an app the token's account does not
+   have, the check step fails before anything changes (`--update-only`): check that the token and `MAKE_ZONE` belong
+   to the account and zone that own the app, or set `MAKE_APP_NAME`.
+
+Without `MAKE_API_KEY` or `MAKE_ZONE` the job fails with "the make environment lacks the secret …" and uploads
+nothing. CI never runs `--set-common`: give the connection its client secret by hand (step 5 above, once per app),
+and run the acceptance scenarios in Make after an upload ("What only Make can prove"). Uploading by hand as above
+stays possible.
+
 The tests check, without Make:
 
 - every file parses and passes Make's own editor schemas (`test/editor-schemas/`, vendored, MIT);

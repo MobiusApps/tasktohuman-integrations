@@ -6,6 +6,8 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { hiddenPrompt, readApp, setCommon, upload } from '../scripts/upload.mjs';
 
 const TOKEN = '00000000-0000-4000-8000-000000000000'; // shape of a Make API token (UUID v4); not a real one
@@ -145,6 +147,57 @@ test('several candidates stop the run with their names and labels and how to cho
 	await run(chosen, { env: { ...ENV, MAKE_APP_NAME: 'tasktohuman-bbb222' } });
 	assert.ok(chosen.calls.some((c) => c.method === 'PATCH' && c.path === '/sdk/apps/tasktohuman-bbb222/1'));
 	assert.ok(!chosen.calls.some((c) => c.method === 'POST' && c.path === '/sdk/apps'));
+});
+
+test('CI (publish-make): an empty MAKE_APP_NAME counts as unset, no .makeapp; it finds the one app, or names the environment variable', async () => {
+	const ci = { ...ENV, MAKE_APP_NAME: '' }; // GitHub passes an unset variable as ''
+	const make = fakeMake({ apps: [{ name: SUFFIXED, label: 'TaskToHuman', version: 1 }] });
+	const { out } = await run(make, { env: ci });
+	assert.ok(make.calls.some((c) => c.method === 'PATCH' && c.path === `/sdk/apps/${SUFFIXED}/1`));
+	assert.ok(!make.calls.some((c) => c.method === 'POST' && c.path === '/sdk/apps'), 'nothing created');
+	assert.ok(!out.join('\n').includes(TOKEN));
+	const several = fakeMake({ apps: [{ name: 'tasktohuman-aaa111', label: 'TaskToHuman', version: 1 }, { name: 'tasktohuman-bbb222', label: 'TaskToHuman', version: 1 }] });
+	await assert.rejects(run(several, { env: ci, check: true }), (error) => {
+		assert.match(error.message, /set the variable MAKE_APP_NAME on the GitHub environment make/);
+		assert.ok(!error.message.includes(TOKEN));
+		return true;
+	});
+	assert.equal(several.calls.length, 1, 'only the list call');
+});
+
+test('--update-only (CI) never creates an app: no candidate or a named app that is missing stops after the list call', async () => {
+	for (const check of [false, true]) {
+		const none = fakeMake({ apps: [{ name: 'other-app-zz9', label: 'Something Else', version: 1 }] });
+		const file = stateFile();
+		await assert.rejects(run(none, { updateOnly: true, check, stateFile: file }), (error) => {
+			assert.match(error.message, /--update-only: no TaskToHuman app among your 1 app\(s\) in us2\.make\.com; nothing was changed/);
+			assert.match(error.message, /set MAKE_APP_NAME \(in CI: the variable on the GitHub environment make\)/);
+			assert.match(error.message, /first upload, which creates the app, is done by hand/);
+			assert.match(error.message, /other-app-zz9/);
+			assert.ok(!error.message.includes(TOKEN));
+			return true;
+		});
+		assert.deepEqual(none.calls.map((c) => c.method), ['GET'], 'only the list call, no POST');
+		assert.equal(existsSync(file), false);
+
+		const named = fakeMake({ apps: [{ name: SUFFIXED, label: 'TaskToHuman', version: 1 }] });
+		await assert.rejects(run(named, { updateOnly: true, check, env: { ...ENV, MAKE_APP_NAME: 'tasktohuman-gone00' } }), /MAKE_APP_NAME names tasktohuman-gone00, which is not among your 1 app\(s\)/);
+		assert.deepEqual(named.calls.map((c) => c.method), ['GET'], 'only the list call, no POST');
+	}
+	// Found: updates as before.
+	const found = fakeMake({ apps: [{ name: SUFFIXED, label: 'TaskToHuman', version: 1 }] });
+	await run(found, { updateOnly: true, env: { ...ENV, MAKE_APP_NAME: '' } });
+	assert.ok(found.calls.some((c) => c.method === 'PATCH' && c.path === `/sdk/apps/${SUFFIXED}/1`));
+	assert.ok(!found.calls.some((c) => c.method === 'POST' && c.path === '/sdk/apps'));
+});
+
+test('the command line takes --update-only only with the upload or --check', () => {
+	const script = fileURLToPath(new URL('../scripts/upload.mjs', import.meta.url));
+	for (const args of [['--dry-run', '--update-only'], ['--set-common', '--update-only'], ['--update-only', '--update-only'], ['--check', '--dry-run']]) {
+		const r = spawnSync(process.execPath, [script, ...args], { env: {}, encoding: 'utf8' });
+		assert.equal(r.status, 2, args.join(' '));
+		assert.match(r.stderr, /Usage/);
+	}
 });
 
 test('a remembered name that is no longer among your apps stops the run instead of creating a duplicate', async () => {
