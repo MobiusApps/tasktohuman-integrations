@@ -68,6 +68,38 @@
     }
   },
   {
+    "name": "files",
+    "type": "array",
+    "label": "Files",
+    "validate": {
+      "maxItems": 10
+    },
+    "help": "Files for the people answering to download, up to 10 (map File Name and Data from a module that outputs a file). Each is uploaded first. Needs a Team or Agency plan; PDF, images, text, CSV, Office and OpenDocument files, 10 MB each unless your organization changed it.",
+    "spec": {
+      "type": "collection",
+      "label": "File",
+      "spec": [
+        {
+          "name": "name",
+          "type": "filename",
+          "label": "File Name",
+          "required": true,
+          "semantic": "file:name"
+        },
+        {
+          "name": "data",
+          "type": "buffer",
+          "label": "Data",
+          "required": true,
+          "semantic": "file:data"
+        }
+      ]
+    },
+    "labels": {
+      "add": "Add file"
+    }
+  },
+  {
     "name": "callback_url",
     "type": "url",
     "label": "Callback URL",

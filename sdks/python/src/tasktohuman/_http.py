@@ -10,6 +10,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from email.message import Message
 from typing import Any, Callable, Literal, Mapping
 
@@ -22,8 +23,8 @@ USER_AGENT = f"tasktohuman-python/{__version__}"
 # A Retry-After longer than this is not waited for: the error is raised at once.
 MAX_RETRY_AFTER = 60
 
-# "safe": retried on 429, 5xx and network errors (GET, and create with its
-# idempotency key). "rate_limit": retried on 429 only (cancel, where a lost
+# "safe": retried on 429, 5xx and network errors (GET, create with its
+# idempotency key, and uploads, whose bytes are in memory and sent again). "rate_limit": retried on 429 only (cancel, where a lost
 # success followed by a retry would surface as a misleading 409).
 RetryPolicy = Literal["safe", "rate_limit"]
 
@@ -94,10 +95,11 @@ class Transport:
         *,
         query: Mapping[str, str] | None = None,
         body: Mapping[str, Any] | None = None,
+        upload: tuple[str, bytes] | None = None,
         headers: Mapping[str, str] | None = None,
         retry: RetryPolicy = "safe",
     ) -> Any:
-        raw, _ = self.request_raw(method, path, query=query, body=body, headers=headers, retry=retry)
+        raw, _ = self.request_raw(method, path, query=query, body=body, upload=upload, headers=headers, retry=retry)
         try:
             return json.loads(raw)
         except ValueError:
@@ -110,20 +112,27 @@ class Transport:
         *,
         query: Mapping[str, str] | None = None,
         body: Mapping[str, Any] | None = None,
+        upload: tuple[str, bytes] | None = None,
         headers: Mapping[str, str] | None = None,
         retry: RetryPolicy = "safe",
     ) -> tuple[bytes, Message]:
-        """The answer's body and headers, unparsed (for downloads); errors and retries as ``request``."""
+        """The answer's body and headers, unparsed (for downloads); errors and retries as ``request``.
+
+        ``upload`` is a file name and its bytes, sent as the multipart part ``file`` instead of a JSON body.
+        """
         url = self.base_url + path
         if query:
             url += "?" + urllib.parse.urlencode(query)
-        data = None if body is None else json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         all_headers = {
             "Authorization": "Bearer " + self.__api_key,
             "Accept": "application/json",
             "User-Agent": USER_AGENT,
         }
-        if data is not None:
+        data: bytes | None = None
+        if upload is not None:
+            data, all_headers["Content-Type"] = _multipart(*upload)
+        elif body is not None:
+            data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             all_headers["Content-Type"] = "application/json"
         if headers:
             all_headers.update(headers)
@@ -164,6 +173,18 @@ class Transport:
         except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
             reason = getattr(exc, "reason", None) or exc
             raise APIConnectionError(f"request to {urllib.parse.urlsplit(url).netloc} failed: {reason}") from exc
+
+
+def _multipart(filename: str, content: bytes) -> tuple[bytes, str]:
+    """One part named ``file``, encoded as browsers do: the name in UTF-8, with ``"``, CR and LF percent-encoded."""
+    boundary = "tasktohuman-" + uuid.uuid4().hex
+    name = filename.replace('"', "%22").replace("\r", "%0D").replace("\n", "%0A")
+    head = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{name}"\r\n'
+        "Content-Type: application/octet-stream\r\n\r\n"
+    ).encode("utf-8")
+    return head + content + f"\r\n--{boundary}--\r\n".encode("ascii"), f"multipart/form-data; boundary={boundary}"
 
 
 def _read_quietly(exc: urllib.error.HTTPError) -> bytes:

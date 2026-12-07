@@ -171,11 +171,12 @@ describe("verifyCallback: misuse", () => {
 describe("CallbackTask", () => {
   test("its keys equal the vector body's keys (the callback is not in the OpenAPI file)", () => {
     const body = JSON.parse(v.body) as Record<string, unknown>;
-    // quorum is present only after a consensus step; every other key is in the body.
+    // quorum is present only after a consensus step, files only on a task created with files; every other key is in
+    // the body.
     assert.deepEqual(
       Object.keys(body).sort(),
       Object.keys(CALLBACK_TASK_KEYS)
-        .filter((k) => k !== "quorum")
+        .filter((k) => k !== "quorum" && k !== "files")
         .sort(),
     );
     // urgency, tags and routing are always sent now, but optional in the type so bodies from before them still fit.
@@ -184,7 +185,7 @@ describe("CallbackTask", () => {
         .filter(([, [presence]]) => presence === "optional")
         .map(([k]) => k)
         .sort(),
-      ["quorum", "routing", "tags", "urgency"],
+      ["files", "quorum", "routing", "tags", "urgency"],
     );
   });
 

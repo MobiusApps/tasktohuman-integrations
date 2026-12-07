@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 (2026-12-07)
+
+- Task files: `uploadAttachment({ name, content })` (POST /v1/attachments) returns a `StagedFile`; `createTask` takes
+  `files`, ids or `{ name, content }` files that it uploads first, under one idempotency key that stays safe on retry.
+- `files` (`TaskFile[]`) on `Task` and `CallbackTask`; `downloadTaskAttachment` downloads them too.
+- A 413 (`attachment_too_large`) is a `ValidationError`.
+
 ## 0.1.0 (2026-11-27)
 
 - `TaskToHuman` client: `createTask`, `getTask`, `listTasks`, `cancelTask`, `getMe`, `getEntitlements`,

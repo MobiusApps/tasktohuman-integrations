@@ -15,5 +15,8 @@ new module and the old one is hidden.
 - Module Download an Attachment: one file a person sent with a decision, by task ID and attachment ID (both UUIDs), as
   File Name and Data for the next modules, with its field, size, type and SHA-256. A removed file stops with a
   DataError that says so.
+- Task files: Create a Task takes **Files** (up to 10, each File Name and Data, Make's file shape), uploaded first with
+  `POST /v1/attachments` (one request per file), then sent as the task's `files`. Every task module outputs the
+  task's own `files`; Download an Attachment also downloads them. A 413 (`attachment_too_large`) is a DataError.
 - A refusal for credits (402 `not_enough_credits`) says what the task needs, what is free and held, the reason and
   how the organization gets credits; other 402 codes keep the API's message.

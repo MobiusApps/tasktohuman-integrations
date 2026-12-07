@@ -811,8 +811,8 @@
         "tags": [
           "Public API"
         ],
-        "summary": "Download a file of a decision",
-        "description": "A file the person sent with their answer (a file field of the task type), as listed in `decision.attachments` of the task and its callback. Always `application/octet-stream` with `Content-Disposition: attachment`. Files are checked against an allow-list of types by name and content but are not virus-scanned. A task or file of another workspace or mode, or older than your plan's history, is a `404`. A file removed to fit the organization's storage allowance (listed with `removed: true`) is a `410 attachment_removed`.",
+        "summary": "Download a file of a task",
+        "description": "A file the person sent with their answer (a file field of the task type), as listed in `decision.attachments` of the task and its callback, or a file the task was created with, as listed in its `files`. Always `application/octet-stream` with `Content-Disposition: attachment`. Files are checked against an allow-list of types by name and content but are not virus-scanned. A task or file of another workspace or mode, or older than your plan's history, is a `404`. A file removed to fit the organization's storage allowance (listed with `removed: true`) is a `410 attachment_removed`.",
         "operationId": "downloadTaskAttachment",
         "parameters": [
           {
@@ -878,6 +878,115 @@
           },
           "410": {
             "description": "Gone",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before the next request.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/attachments": {
+      "post": {
+        "tags": [
+          "Public API"
+        ],
+        "summary": "Upload a file for a task",
+        "description": "Uploads one file (`multipart/form-data`, part `file` with its file name) that a task you create next can carry for the people answering: send the returned `id` in `files` of `POST /v1/tasks` within 24 hours (`expires_at`); unused, the file is deleted then. Any key of the same workspace and mode may use it, once: each file belongs to one task. The same types and size as the files people send with an answer: PDF, PNG, JPEG, GIF, WebP, HEIC, text, CSV, DOCX, XLSX, PPTX, ODT and ODS, checked by name and content (`400 attachment_type_not_allowed`), up to the organization's largest attachment (10 MB unless changed; `413 attachment_too_large`); files are not virus-scanned and are always downloaded, never shown in a browser. They count against the organization's attachment storage (`403 attachment_storage_full`). Needs the plan feature `page.task_files` (`403 feature_not_in_plan`). At most 60 uploads per key and hour (`429`). URLs are not fetched: send the bytes.",
+        "operationId": "uploadTaskFile",
+        "requestBody": {
+          "description": "One file, as the multipart part `file` with its file name.",
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "required": [
+                  "file"
+                ],
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "description": "The file's bytes; its name is the part's file name.",
+                    "format": "binary"
+                  }
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicStagedFileView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "`Bearer`.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload Too Large",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1406,6 +1515,18 @@
               "string"
             ],
             "description": "normal (the default) or high. A high-urgency task is marked in the app and its email subjects start with [Urgent]; it never changes a timer. A routing rule may set it too."
+          },
+          "files": {
+            "maxItems": 10,
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Files for the people answering to see and download: up to 10 ids from POST /v1/attachments, uploaded with a key of this workspace and mode within the last 24 hours, each used by one task only, in the order shown (plan feature page.task_files). An id that is unknown, already used, expired or listed twice is refused with task_file_invalid. For Idempotency-Key, files count by their content and name, not their ids: a retry may upload the same files again."
           }
         },
         "additionalProperties": false
@@ -1886,6 +2007,46 @@
           }
         }
       },
+      "PublicStagedFileView": {
+        "required": [
+          "id",
+          "name",
+          "size",
+          "content_type",
+          "sha256",
+          "expires_at"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The file's id: send it in files of POST /v1/tasks.",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "The file name as stored (sanitized: the last path part, without control characters and \\/:*?\"<>|, at most 120 characters)."
+          },
+          "size": {
+            "type": "integer",
+            "description": "Size in bytes.",
+            "format": "int64"
+          },
+          "content_type": {
+            "type": "string",
+            "description": "The type TaskToHuman detected from the file's content (an allow-list)."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "SHA-256 (hex) of the file."
+          },
+          "expires_at": {
+            "type": "string",
+            "description": "Until when a task may take it, UTC (24 hours after the upload); unused, it is deleted after that.",
+            "format": "date-time"
+          }
+        }
+      },
       "PublicStepView": {
         "required": [
           "step",
@@ -1933,6 +2094,65 @@
             ],
             "description": "Only on an open consensus step: the most people you may name for it.",
             "format": "int32"
+          }
+        }
+      },
+      "PublicTaskFileView": {
+        "required": [
+          "id",
+          "name",
+          "size",
+          "content_type",
+          "sha256",
+          "url"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The file's id.",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "The file name as uploaded (sanitized)."
+          },
+          "size": {
+            "type": "integer",
+            "description": "Size in bytes.",
+            "format": "int64"
+          },
+          "content_type": {
+            "type": "string",
+            "description": "The type TaskToHuman detected from the file's content (an allow-list)."
+          },
+          "sha256": {
+            "type": "string",
+            "description": "SHA-256 (hex) of the file."
+          },
+          "url": {
+            "type": "string",
+            "description": "GET it with the workspace's API key to download the file (`application/octet-stream`). Files are not virus-scanned."
+          },
+          "removed": {
+            "type": "boolean",
+            "description": "True when the file was removed to fit the organization's storage allowance: it stays listed, its name is empty, its size 0, and its url answers `410 attachment_removed`.",
+            "default": false
+          },
+          "removed_at": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "When the file was removed (null while it is there).",
+            "format": "date-time"
+          },
+          "removed_reason": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "description": "Why the file was removed: `storage_allowance` (null while it is there)."
           }
         }
       },
@@ -2206,6 +2426,16 @@
               "type": "string"
             },
             "description": "Tags a routing rule added (lower-case keys); empty when none."
+          },
+          "files": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/PublicTaskFileView"
+            },
+            "description": "The files the task was created with (files on POST /v1/tasks), in that order: metadata and a download url, never the bytes. Only on POST /v1/tasks (and its idempotent replay), GET /v1/tasks/{id}, cancel and lists with expand=details, and there only when the task has files."
           }
         }
       }
@@ -2213,7 +2443,7 @@
     "securitySchemes": {
       "apiKey": {
         "type": "http",
-        "description": "A workspace API key: `Authorization: Bearer tth_live_…` or `tth_test_…`.",
+        "description": "A workspace API key: `Authorization: Bearer tth_live_…` or `tth_test_…`. Requests from the Zapier and Make apps carry a sign-in token (`tth_oat_…`) instead, for the workspace and mode chosen when the connection was made.",
         "scheme": "bearer"
       }
     }

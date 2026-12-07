@@ -147,7 +147,7 @@ test('base error types are as intended and keep Make\'s 429 and 5xx defaults', (
 	const types = Object.fromEntries(Object.entries(error).filter(([k]) => /^\d{3}$/.test(k)).map(([k, v]) => [k, v.type]));
 	assert.deepEqual(types, {
 		400: 'DataError', 401: 'InvalidAccessTokenError', 402: 'InvalidConfigurationError', 403: 'InvalidConfigurationError',
-		404: 'DataError', 409: 'DuplicateDataError', 422: 'DataError',
+		404: 'DataError', 409: 'DuplicateDataError', 413: 'DataError', 422: 'DataError',
 	});
 	assert.ok(!('429' in error) && !Object.keys(error).some((k) => /^5\d\d$/.test(k)), '429 and 5xx keep RateLimitError and ConnectionError');
 	assert.equal(app.get('modules', 'cancelTask').api.response.error['409'].type, 'DataError', 'cancelling a finished task is a DataError');

@@ -16,6 +16,7 @@ import {
   VERSION,
   WaitTimeoutError,
   type ChainStep,
+  type StagedFile,
   type Task,
   type TaskList,
   type TaskType,
@@ -528,6 +529,139 @@ describe("urgency, tags, response fields and attachments", () => {
       await assert.rejects(client.downloadTaskAttachment(task, attachment), TypeError);
     }
     assert.equal(server.requests.length, 0);
+  });
+});
+
+describe("task files", () => {
+  const taskId = "01a1e3a7-6489-7106-aa3a-c976287f9999";
+  const upload = fixture("upload-file");
+  const staged = upload.response.body as StagedFile;
+  const secondId = "01a1e3b2-77c4-7d21-9a0e-5b2f6c3d0002";
+
+  test("uploadAttachment sends one multipart part named file and returns the staged file", async () => {
+    const server = await api(replay(upload));
+    const file = await server.client().uploadAttachment({ name: "contract.pdf", content: new TextEncoder().encode("%PDF-1.7 x") });
+    assert.deepEqual(file, staged);
+    const [req] = server.requests;
+    assert.equal(req?.method, "POST");
+    assert.equal(req?.url, "/v1/attachments");
+    assert.equal(req?.headers.authorization, `Bearer ${API_KEY}`);
+    assert.match(String(req?.headers["content-type"]), /^multipart\/form-data; boundary=/);
+    assert.match(req?.body ?? "", /Content-Disposition: form-data; name="file"; filename="contract.pdf"/);
+    assert.match(req?.body ?? "", /%PDF-1\.7 x/);
+    assert.equal(req?.headers["idempotency-key"], undefined);
+  });
+
+  test("takes a Blob and an ArrayBuffer, and sends the same bytes again on a retry", async () => {
+    const server = await api({ status: 503, body: { title: "Unavailable.", status: 503, code: "server_error" } }, replay(upload));
+    await server.client().uploadAttachment({ name: "a.txt", content: new Blob(["blob bytes"]) });
+    assert.equal(server.requests.length, 2);
+    for (const req of server.requests) assert.match(req.body, /blob bytes/);
+
+    const again = await api(replay(upload));
+    await again.client().uploadAttachment({ name: "b.txt", content: new TextEncoder().encode("buffer").buffer });
+    assert.match(again.requests[0]?.body ?? "", /filename="b.txt"[\s\S]*buffer/);
+  });
+
+  test("refuses a missing name or content that is not bytes before sending", async () => {
+    const server = await api(replay(upload));
+    const client = server.client();
+    await assert.rejects(client.uploadAttachment({ name: " ", content: new Uint8Array(1) }), TypeError);
+    await assert.rejects(client.uploadAttachment({ name: "a.txt", content: "text" as never }), TypeError);
+    await assert.rejects(client.uploadAttachment({ name: "a.txt", content: new ReadableStream() as never }), TypeError);
+    assert.equal(server.requests.length, 0);
+  });
+
+  test("upload refusals are typed: plan, storage, type, size", async () => {
+    const server = await api(
+      { status: 403, body: { title: "Not in your plan.", status: 403, code: "feature_not_in_plan", feature: "page.task_files" } },
+      { status: 403, body: { title: "Storage full.", status: 403, code: "attachment_storage_full" } },
+      { status: 400, body: { title: "Type not allowed.", status: 400, code: "attachment_type_not_allowed" } },
+      { status: 413, body: { title: "Too large.", status: 413, code: "attachment_too_large" } },
+    );
+    const client = server.client();
+    const file = { name: "a.exe", content: new Uint8Array([1]) };
+    const plan = await client.uploadAttachment(file).catch((e: unknown) => e);
+    assert.ok(plan instanceof PermissionDeniedError);
+    assert.equal(plan.problem.feature, "page.task_files");
+    const full = await client.uploadAttachment(file).catch((e: unknown) => e);
+    assert.ok(full instanceof PermissionDeniedError && full.code === "attachment_storage_full");
+    const type = await client.uploadAttachment(file).catch((e: unknown) => e);
+    assert.ok(type instanceof ValidationError && type.code === "attachment_type_not_allowed");
+    const size = await client.uploadAttachment(file).catch((e: unknown) => e);
+    assert.ok(size instanceof ValidationError && size.status === 413 && size.code === "attachment_too_large");
+    assert.equal(server.requests.length, 4, "never retried");
+  });
+
+  test("createTask uploads files first, in order, and sends their ids with ids given as they are", async () => {
+    const created = fixture("create").response.body as Task;
+    const server = await api(replay(upload), { status: 201, body: { ...created, id: taskId } }, (req) => {
+      throw new Error(`unexpected ${req.url}`);
+    });
+    await server.client().createTask(
+      { task_type: "approve_refund", files: [{ name: "contract.pdf", content: new Uint8Array([1, 2]) }, secondId] },
+      { idempotencyKey: "contract-7" },
+    );
+    assert.deepEqual(server.requests.map((r) => r.url), ["/v1/attachments", "/v1/tasks"]);
+    assert.equal(server.requests[1]?.headers["idempotency-key"], "contract-7");
+    assert.deepEqual(JSON.parse(server.requests[1]?.body ?? "").files, [staged.id, secondId]);
+  });
+
+  test("files are left out of the body when undefined, null or empty", async () => {
+    const created = fixture("create").response.body as Task;
+    const server = await api({ status: 201, body: created });
+    const client = server.client();
+    for (const files of [undefined, null, []]) await client.createTask({ task_type: "approve_refund", files });
+    for (const req of server.requests) assert.deepEqual(JSON.parse(req.body), { task_type: "approve_refund" });
+  });
+
+  test("a failed upload carries the idempotency key, and the same call again creates the task once", async () => {
+    const created = fixture("create").response.body as Task;
+    const tooMany = { title: "Slow down.", status: 429, code: "rate_limited" };
+    const server = await api({ status: 429, headers: { "Retry-After": "3600" }, body: tooMany }, replay(upload), { status: 201, body: created });
+    const client = server.client();
+    const params = { task_type: "approve_refund", files: [{ name: "contract.pdf", content: new Uint8Array([1]) }] };
+    const error = await client.createTask(params).catch((e: unknown) => e);
+    assert.ok(error instanceof APIError && error.status === 429);
+    assert.ok(error.idempotencyKey);
+    await client.createTask(params, { idempotencyKey: error.idempotencyKey });
+    assert.deepEqual(server.requests.map((r) => r.url), ["/v1/attachments", "/v1/attachments", "/v1/tasks"]);
+    assert.equal(server.requests[2]?.headers["idempotency-key"], error.idempotencyKey);
+  });
+
+  test("an invalid file id is a ValidationError naming files.<n>", async () => {
+    const problem = {
+      title: "Validation failed.",
+      status: 400,
+      code: "validation_failed",
+      errors: { "files.0": [{ code: "task_file_invalid", message: "This file cannot be used." }] },
+    };
+    const server = await api({ status: 400, body: problem });
+    const error = await server.client().createTask({ task_type: "approve_refund", files: [secondId] }).catch((e: unknown) => e);
+    assert.ok(error instanceof ValidationError);
+    assert.equal(error.errors?.["files.0"]?.[0]?.code, "task_file_invalid");
+  });
+
+  test("getTask lists the task's files, and downloadTaskAttachment downloads one", async () => {
+    const got = fixture("get").response.body as Task;
+    const file = {
+      id: staged.id,
+      name: "contract.pdf",
+      size: 2,
+      content_type: "application/pdf",
+      sha256: staged.sha256,
+      url: `https://api.tasktohuman.com/v1/tasks/${taskId}/attachments/${staged.id}`,
+    };
+    const server = await api(
+      { status: 200, body: { ...got, files: [file] } },
+      { status: 200, headers: { "Content-Type": "application/octet-stream", "Content-Disposition": 'attachment; filename="contract.pdf"' }, body: "%P" },
+    );
+    const client = server.client();
+    const task = await client.getTask(taskId);
+    assert.deepEqual(task.files, [file]);
+    const download = await client.downloadTaskAttachment(taskId, task.files![0]!.id);
+    assert.equal(download.filename, "contract.pdf");
+    assert.equal(server.requests[1]?.url, `/v1/tasks/${taskId}/attachments/${staged.id}`);
   });
 });
 

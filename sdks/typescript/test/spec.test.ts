@@ -49,6 +49,8 @@ const pairs: [string, Record<string, readonly [string, string]>, Record<string, 
   ["PublicTaskView", shapes.TASK_KEYS],
   ["PublicDecisionView", shapes.DECISION_KEYS],
   ["PublicAttachmentView", shapes.ATTACHMENT_KEYS],
+  ["PublicTaskFileView", shapes.TASK_FILE_KEYS],
+  ["PublicStagedFileView", shapes.STAGED_FILE_KEYS],
   ["PublicHumanRef", shapes.HUMAN_REF_KEYS],
   ["PublicQuorumView", shapes.QUORUM_KEYS],
   ["PublicQuorumAnswerView", shapes.QUORUM_ANSWER_KEYS],
@@ -132,6 +134,7 @@ describe("SDK types match openapi/public-v1.json", () => {
       "listHumans",
       "listTaskTypes",
       "listTasks",
+      "uploadTaskFile",
     ]);
   });
 });

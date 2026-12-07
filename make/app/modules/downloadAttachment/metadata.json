@@ -1,6 +1,6 @@
 {
   "label": "Download an Attachment",
-  "description": "Downloads a file a person sent with their decision, for the next modules (email, cloud storage).",
+  "description": "Downloads a file of a task (sent with the decision, or attached when it was created), for the next modules (email, cloud storage).",
   "typeId": 4,
   "connection": "tasktohuman"
 }

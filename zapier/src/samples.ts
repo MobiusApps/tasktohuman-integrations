@@ -120,8 +120,19 @@ export const attachmentOutputFields = [
   { key: 'decision__attachments[]removed', label: 'File Removed', type: 'boolean' as const },
 ];
 
-/** The outputs of an operation that returns a finished task: the common paths and the decision's files. */
-export const finishedTaskOutputFields = [...taskOutputFields, ...attachmentOutputFields];
+/** The files the task was created with, as line items like the decision's files; `file` is the file itself. */
+export const taskFileOutputFields = [
+  { key: 'files[]file', label: 'Task File', type: 'file' as const },
+  { key: 'files[]name', label: 'Task File Name' },
+  { key: 'files[]content_type', label: 'Task File Type' },
+  { key: 'files[]size', label: 'Task File Size (Bytes)', type: 'integer' as const },
+  { key: 'files[]id', label: 'Task File ID' },
+  { key: 'files[]sha256', label: 'Task File SHA-256' },
+  { key: 'files[]removed', label: 'Task File Removed', type: 'boolean' as const },
+];
+
+/** The outputs of an operation that returns a finished task: the common paths, the decision's files and the task's files. */
+export const finishedTaskOutputFields = [...taskOutputFields, ...attachmentOutputFields, ...taskFileOutputFields];
 
 /** The trigger's de-duplication key: id and finished_at together, so a task reopened and finished again triggers again. */
 export const triggerOutputFields = finishedTaskOutputFields.map((field) =>

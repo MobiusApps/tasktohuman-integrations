@@ -10,7 +10,7 @@ Official integrations for [TaskToHuman](https://tasktohuman.com).
 | `tasktohuman` (Python, PyPI) | [`sdks/python`](sdks/python) | [0.1.0 on PyPI](https://pypi.org/project/tasktohuman/) |
 
 Both SDKs cover the public API `/v1` (create, get, list and cancel tasks, naming the approvers of open steps, listing
-and reading task types with their fields, listing humans, polling finished tasks with their details, downloading the files of a decision, `me`, `entitlements`), waiting for a decision, and verifying signed callbacks. Neither has runtime dependencies: the TypeScript SDK uses the platform's
+and reading task types with their fields, listing humans, polling finished tasks with their details, uploading files for a task and downloading a task's files, `me`, `entitlements`), waiting for a decision, and verifying signed callbacks. Neither has runtime dependencies: the TypeScript SDK uses the platform's
 `fetch` and Web Crypto (Node.js 22 or later), the Python SDK uses the standard library (Python 3.10 or later).
 A `tth_test_…` key works exactly like a `tth_live_…` key and notifies only you: start with one.
 
@@ -84,22 +84,23 @@ signed callback instead of polling.
 | --- | --- | --- |
 | `n8n-nodes-tasktohuman` (npm) | [`n8n`](n8n) | [0.1.0 on npm](https://www.npmjs.com/package/n8n-nodes-tasktohuman) |
 
-A TaskToHuman node for n8n (create a task, create one and wait for the decision, get, list and cancel tasks, download
-a file sent with a decision as binary data) and a trigger that starts a workflow when a task finishes. No runtime dependencies (n8n's rule for community nodes); it
+A TaskToHuman node for n8n (create a task, with files from the item's binary data, create one and wait for the
+decision, get, list and cancel tasks, download a file of a task as binary data) and a trigger that starts a workflow when a task finishes. No runtime dependencies (n8n's rule for community nodes); it
 calls `/v1` through n8n's own HTTP helpers. Install, credentials and every operation: [n8n/README.md](n8n/README.md).
 
 ## Zapier app
 
-A Zapier CLI app in [`zapier`](zapier) (1.0.0, not available in Zapier yet; MIT): trigger Task Finished; actions
-Create Task, Create Task and Wait for Decision, Cancel Task; search Find Task. The files sent with a decision come as
-line items with a file field that later steps can use (downloaded only when a step uses it). Connecting, operations and development:
+A Zapier CLI app in [`zapier`](zapier) (1.0.0 in Zapier's public beta since 2026-12-07; 1.1.0, with task files,
+next; MIT): trigger Task Finished; actions Create Task, Create Task and Wait for Decision (both take files for the people answering), Cancel Task; search Find
+Task. The files sent with a decision and the task's own files come as line items with a file field that later steps
+can use (downloaded only when a step uses it). Connecting, operations and development:
 [zapier/README.md](zapier/README.md).
 
 ## Make app
 
 A Make custom app in [`make`](make) (1.0.0, not available in Make yet; MIT), kept as component files with an upload
-script: Create a Task, Get a Task, Cancel a Task, Search Tasks, Watch Finished Tasks (polling and instant), Download an
-Attachment (a file sent with a decision, in Make's file shape), Make an API Call. Modules, tests and what only Make can prove: [make/README.md](make/README.md).
+script: Create a Task (with files), Get a Task, Cancel a Task, Search Tasks, Watch Finished Tasks (polling and instant), Download an
+Attachment (a file of a task, in Make's file shape), Make an API Call. Modules, tests and what only Make can prove: [make/README.md](make/README.md).
 
 ## GitHub Action
 

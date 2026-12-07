@@ -1,6 +1,6 @@
 {
   "name": "@tasktohuman/sdk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Official TypeScript SDK for the TaskToHuman API: create tasks for people, wait for their decision, verify signed callbacks.",
   "license": "Apache-2.0",
   "author": "João Figueiredo Consultoria, Lda",

@@ -72,7 +72,7 @@ export const operationProperty: INodeProperties = {
 		{
 			name: 'Download Attachment',
 			value: 'downloadAttachment',
-			description: 'Download a file a person sent with their decision, as binary data',
+			description: 'Download a file of a task (sent with the decision, or attached when it was created), as binary data',
 			action: 'Download an attachment',
 		},
 		{
@@ -225,6 +225,15 @@ export const taskProperties: INodeProperties[] = [
 					"When the task type's default action applies. Defaults to the task type's deadline. With Create and Wait for Decision, the wait ends one hour after the deadline.",
 			},
 			{
+				displayName: 'Files (Input Binary Fields)',
+				name: 'files',
+				type: 'string',
+				default: '',
+				placeholder: 'data, contract',
+				description:
+					'Names of the input binary fields with files for the people answering to download, separated by commas (up to 10). Each is uploaded first. Plan feature page.task_files.',
+			},
+			{
 				displayName: 'Idempotency Key',
 				name: 'idempotencyKey',
 				type: 'string',
@@ -267,7 +276,7 @@ export const taskProperties: INodeProperties[] = [
 		default: '',
 		displayOptions: { show: { resource: ['task'], operation: ['downloadAttachment'] } },
 		description:
-			'The ID of one of the task\'s files (the "ID" of an entry of the decision\'s attachments). For every file, put a Split Out node on decision.attachments first.',
+			'The ID of one of the task\'s files: the "ID" of an entry of the decision\'s attachments, or of the task\'s files. For every file, put a Split Out node on decision.attachments (or files) first.',
 	},
 	{
 		displayName: 'Put Output File in Field',

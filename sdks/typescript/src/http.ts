@@ -4,7 +4,8 @@ import { VERSION } from "./version.js";
 /**
  * Which failures a call may retry.
  * - "safe": reads, and createTask (always sent with an Idempotency-Key, so a retry returns the same task):
- *   429, 500, 502, 503, 504 and network errors or timeouts.
+ *   429, 500, 502, 503, 504 and network errors or timeouts. Also uploadAttachment: a retry after a lost answer can
+ *   leave one more unused copy, which the API deletes after 24 hours.
  * - "rate-limit-only": cancelTask. A lost success followed by a retry would come back as a misleading 409, so only
  *   a 429 (which the API refused before doing anything) is retried.
  */
@@ -23,6 +24,8 @@ export interface HttpRequest {
   path: string;
   query?: URLSearchParams;
   body?: unknown;
+  /** A multipart body instead of JSON (uploads). Its parts are Blobs, so every attempt can send it again. */
+  form?: FormData;
   headers?: Record<string, string>;
   retry: RetryMode;
   signal?: AbortSignal | undefined;
@@ -66,8 +69,10 @@ async function exchange<R>(
     "User-Agent": `tasktohuman-js/${VERSION}`,
     ...req.headers,
   };
-  let body: string | undefined;
-  if (req.body !== undefined) {
+  let body: string | FormData | undefined;
+  if (req.form !== undefined) {
+    body = req.form; // fetch sets the multipart Content-Type with its boundary
+  } else if (req.body !== undefined) {
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(req.body);
   }

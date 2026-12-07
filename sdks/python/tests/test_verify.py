@@ -157,9 +157,10 @@ class CallbackShapeTests(unittest.TestCase):
         body_keys = set(json.loads(V["body"]).keys())
         required = set(CallbackTask.__required_keys__)
         optional = set(CallbackTask.__optional_keys__)
-        # quorum only after a consensus step; urgency, tags and routing are always sent but optional so older bodies fit.
-        self.assertEqual(optional, {"quorum", "urgency", "tags", "routing"})
-        self.assertEqual(required | (optional - {"quorum"}), body_keys)
+        # quorum only after a consensus step, files only on a task created with files; urgency, tags and routing are
+        # always sent but optional so older bodies fit.
+        self.assertEqual(optional, {"quorum", "urgency", "tags", "routing", "files"})
+        self.assertEqual(required | (optional - {"quorum", "files"}), body_keys)
         self.assertEqual(set(typing.get_type_hints(CallbackTask)), required | optional)
 
     def test_routing_keys_equal_the_vector_body(self) -> None:

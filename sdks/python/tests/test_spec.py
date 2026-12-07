@@ -23,6 +23,8 @@ PAIRS: dict[str, Any] = {
     "PublicTaskView": tth.Task,
     "PublicDecisionView": tth.Decision,
     "PublicAttachmentView": tth.Attachment,
+    "PublicTaskFileView": tth.TaskFile,
+    "PublicStagedFileView": tth.StagedFile,
     "PublicHumanRef": tth.HumanRef,
     "PublicQuorumView": tth.Quorum,
     "PublicQuorumAnswerView": tth.QuorumAnswer,
@@ -150,6 +152,7 @@ class OperationDriftTests(unittest.TestCase):
             "getTaskType": "get_task_type",
             "listHumans": "list_humans",
             "downloadTaskAttachment": "download_task_attachment",
+            "uploadTaskFile": "upload_attachment",
         }
         self.assertEqual(operations - {"createTaskFromWebhook"}, set(mapped))
         for method in mapped.values():

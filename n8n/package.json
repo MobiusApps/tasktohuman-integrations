@@ -1,6 +1,6 @@
 {
   "name": "n8n-nodes-tasktohuman",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "n8n community node for TaskToHuman: ask a person to approve, edit or do a task, wait for the decision, and trigger workflows when tasks finish.",
   "license": "MIT",
   "author": {

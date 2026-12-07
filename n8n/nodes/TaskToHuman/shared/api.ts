@@ -106,7 +106,7 @@ export async function requestRaw(
 }
 
 /**
- * Downloads a file of a decision (GET /v1/tasks/{id}/attachments/{attachmentId}) as bytes. The path is built from the
+ * Downloads a file of a task or of its decision (GET /v1/tasks/{id}/attachments/{attachmentId}) as bytes. The path is built from the
  * two ids, checked as UUIDs by the caller. A refused download throws a NodeApiError from the parsed problem.
  */
 export async function requestFile(
@@ -138,6 +138,63 @@ export async function requestFile(
 		body = null; // an edge error page: a generic message with the status
 	}
 	throw toNodeApiError(this.getNode(), describeFailure({ status: response.statusCode, body, headers }), itemIndex);
+}
+
+/**
+ * Uploads one file for a task (POST /v1/attachments, the multipart part `file`) and returns the staged file
+ * ({id, name, size, content_type, sha256, expires_at}). The body is built here, as browsers build it (the name in UTF-8
+ * with `"`, CR and LF percent-encoded), so no form library is needed. A refused upload throws a NodeApiError.
+ */
+export async function uploadFile(
+	this: IExecuteFunctions,
+	fileName: string,
+	content: Buffer,
+	itemIndex: number,
+): Promise<IDataObject> {
+	const credentials = await this.getCredentials<TaskToHumanCredentials>(CREDENTIAL);
+	const base = checkBaseUrl(credentials.baseUrl);
+	if ('refusal' in base) throw new NodeOperationError(this.getNode(), base.refusal, { itemIndex });
+
+	const boundary = `tasktohuman-${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+	const name = fileName.replace(/"/g, '%22').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+	const body = Buffer.concat([
+		Buffer.from(
+			`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+			'utf8',
+		),
+		content,
+		Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8'),
+	]);
+	const response = (await this.helpers.httpRequestWithAuthentication.call(this, CREDENTIAL, {
+		method: 'POST',
+		url: `${base.url}/v1/attachments`,
+		body,
+		json: false,
+		headers: {
+			Accept: 'application/json',
+			'Accept-Language': 'en',
+			'Content-Type': `multipart/form-data; boundary=${boundary}`,
+		},
+		returnFullResponse: true,
+		ignoreHttpStatusErrors: true,
+	})) as { statusCode: number; body: unknown; headers?: Record<string, unknown> };
+
+	let parsed: unknown = response.body;
+	if (typeof parsed === 'string' || Buffer.isBuffer(parsed)) {
+		try {
+			parsed = JSON.parse(parsed.toString());
+		} catch {
+			parsed = null; // an edge error page: a generic message with the status
+		}
+	}
+	if (response.statusCode >= 200 && response.statusCode < 300 && parsed !== null && typeof parsed === 'object') {
+		return parsed as IDataObject;
+	}
+	throw toNodeApiError(
+		this.getNode(),
+		describeFailure({ status: response.statusCode, body: parsed, headers: response.headers ?? {} }),
+		itemIndex,
+	);
 }
 
 function toBuffer(body: unknown): Buffer {
@@ -262,6 +319,9 @@ function hintFor(
 	}
 	switch (status) {
 		case 400:
+			if (code === 'attachment_type_not_allowed') {
+				return 'TaskToHuman does not take this type of file. It takes PDF, PNG, JPEG, GIF, WebP, HEIC, text, CSV, DOCX, XLSX, PPTX, ODT and ODS, checked by name and content.';
+			}
 			return 'Some values were refused: fix the fields listed below.';
 		case 401:
 			return 'Check the API key in the TaskToHuman credential: it may be mistyped, revoked or expired.';
@@ -276,6 +336,9 @@ function hintFor(
 					typeof problem.feature === 'string' ? ` (${problem.feature})` : ''
 				}. Leave the option out, or upgrade the plan in the TaskToHuman app.`;
 			}
+			if (code === 'attachment_storage_full') {
+				return "The organization's attachment storage is full. Free some space or raise the allowance in the TaskToHuman app.";
+			}
 			if (code === 'workspace_inactive') {
 				return "This API key's workspace is inactive. Reactivate it in the TaskToHuman app, or use a key of another workspace.";
 			}
@@ -288,6 +351,8 @@ function hintFor(
 				return "TaskToHuman is blocking requests from this n8n's network for a while. If you think this is a mistake, contact TaskToHuman support.";
 			}
 			return "Your organization can't do this right now. Check its status in the TaskToHuman app.";
+		case 413:
+			return "The file is larger than the organization's largest attachment (10 MB unless changed).";
 		case 404:
 			return "Not found in this API key's workspace. A task created with a test key is invisible to a live key, and the other way round.";
 		case 410:

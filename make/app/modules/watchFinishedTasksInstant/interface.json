@@ -276,5 +276,60 @@
         }
       }
     ]
+  },
+  {
+    "name": "files",
+    "type": "array",
+    "label": "Files",
+    "spec": {
+      "type": "collection",
+      "spec": [
+        {
+          "name": "id",
+          "type": "text",
+          "label": "ID"
+        },
+        {
+          "name": "name",
+          "type": "text",
+          "label": "File Name"
+        },
+        {
+          "name": "size",
+          "type": "uinteger",
+          "label": "Size (bytes)"
+        },
+        {
+          "name": "content_type",
+          "type": "text",
+          "label": "Content Type"
+        },
+        {
+          "name": "sha256",
+          "type": "text",
+          "label": "SHA-256"
+        },
+        {
+          "name": "url",
+          "type": "text",
+          "label": "Download Path"
+        },
+        {
+          "name": "removed",
+          "type": "boolean",
+          "label": "Removed (storage allowance)"
+        },
+        {
+          "name": "removed_at",
+          "type": "date",
+          "label": "Removed At"
+        },
+        {
+          "name": "removed_reason",
+          "type": "text",
+          "label": "Removed Reason"
+        }
+      ]
+    }
   }
 ]

@@ -1,6 +1,6 @@
 {
   "name": "tasktohuman-zapier",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "TaskToHuman for Zapier: create tasks for people, wait for their decision, and start Zaps when tasks finish.",
   "private": true,
   "license": "MIT",

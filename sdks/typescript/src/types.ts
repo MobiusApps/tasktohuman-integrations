@@ -91,6 +91,58 @@ export interface Attachment {
   removed_reason?: "storage_allowance" | (string & {}) | null;
 }
 
+/**
+ * A file the task was created with (`files` of createTask), for the people answering to download. Download it with
+ * downloadTaskAttachment, exactly like a decision's attachment. A file removed later to fit the organization's storage
+ * allowance stays listed with `removed: true`: its `name` is empty, its `size` 0, and downloading it throws
+ * AttachmentRemovedError.
+ */
+export interface TaskFile {
+  id: string;
+  /** The file name as uploaded (sanitized). */
+  name: string;
+  /** Size in bytes. */
+  size: number;
+  /** The type TaskToHuman detected from the file's content (an allow-list). */
+  content_type: string;
+  /** SHA-256 (hex) of the file. */
+  sha256: string;
+  /** The download URL. The SDK builds the request from the ids instead, so your key goes only to `baseUrl`. */
+  url: string;
+  /** True when the file was removed to fit the organization's storage allowance. Absent (or false) while it is there. */
+  removed?: boolean;
+  /** When the file was removed (ISO 8601); null while it is there. */
+  removed_at?: string | null;
+  /** Why the file was removed: `storage_allowance`; null while it is there. Other values may be added later. */
+  removed_reason?: "storage_allowance" | (string & {}) | null;
+}
+
+/** A file uploaded by uploadAttachment: send its `id` in createTask's `files` before `expires_at`. */
+export interface StagedFile {
+  /** The id to send in `files` of createTask. */
+  id: string;
+  /** The file name as stored (sanitized: the last path part, without control characters, at most 120 characters). */
+  name: string;
+  /** Size in bytes. */
+  size: number;
+  /** The type TaskToHuman detected from the file's content (an allow-list). */
+  content_type: string;
+  /** SHA-256 (hex) of the file. */
+  sha256: string;
+  /** Until when a task may take it, UTC (24 hours after the upload); unused, it is deleted then. */
+  expires_at: string;
+}
+
+/**
+ * A file to upload: its name (the type is checked by name and content) and its bytes. In Node.js, a file on disk is
+ * `{ name: "contract.pdf", content: await fs.openAsBlob(path) }`. A stream is not accepted: read it into bytes first,
+ * so a retry can send the file again.
+ */
+export interface FileUpload {
+  name: string;
+  content: Uint8Array | ArrayBuffer | Blob;
+}
+
 /** One person's answer on a consensus step. */
 export interface QuorumAnswer {
   by: HumanRef;
@@ -146,6 +198,11 @@ export interface Task {
   urgency?: TaskUrgency;
   /** Tags a routing rule added (lower-case keys); empty when none. */
   tags?: string[] | null;
+  /**
+   * The files the task was created with, in that order: metadata and a download url, never the bytes. On createTask,
+   * getTask, cancelTask and lists with `expand: "details"`, and there only when the task has files.
+   */
+  files?: TaskFile[] | null;
 }
 
 /** The routing rule that matched when a task was created, as it was named then. */
@@ -175,6 +232,8 @@ export interface CallbackTask {
   tags?: string[];
   /** The routing rule that matched when the task was created, or `{ rule: null }`. */
   routing?: CallbackRouting;
+  /** The files the task was created with, only when it has some (metadata and a download url, never the bytes). */
+  files?: TaskFile[];
   escalations: number;
   created_at: string;
 }
@@ -281,6 +340,12 @@ export interface CreateTaskParams {
    * [Urgent]; it never changes a timer. A routing rule of the workspace may change it, and the chain and tags.
    */
   urgency?: TaskUrgency | null;
+  /**
+   * Files for the people answering to download, up to 10, in the order shown (plan feature `page.task_files`): ids
+   * from uploadAttachment, or files (`{ name, content }`) that createTask uploads first. Left out of the request when
+   * undefined, null or empty.
+   */
+  files?: (string | FileUpload)[] | null;
 }
 
 /**
@@ -467,7 +532,7 @@ export interface Problem {
   traceId?: string | null;
 }
 
-/** A file downloaded by downloadTaskAttachment. */
+/** A file downloaded by downloadTaskAttachment (a decision's attachment or one of the task's files). */
 export interface AttachmentFile {
   /** The file's bytes. */
   content: Uint8Array;

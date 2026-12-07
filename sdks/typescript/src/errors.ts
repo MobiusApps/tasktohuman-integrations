@@ -40,7 +40,7 @@ export class APIError extends TaskToHumanError {
   }
 }
 
-/** 400: fix the request and send it again. */
+/** 400, or 413 `attachment_too_large` (a file over the organization's size limit): fix the request and send it again. */
 export class ValidationError extends APIError {}
 /** 401: the API key is missing, malformed, unknown or revoked. */
 export class AuthenticationError extends APIError {}
@@ -94,7 +94,9 @@ export class NotEnoughCreditsError extends LimitReachedError {
   }
 }
 /**
- * 403: the plan or the organization's status does not allow this. Never retried. Among the codes: `api_key_paused`
+ * 403: the plan or the organization's status does not allow this. Never retried. Among the codes:
+ * `feature_not_in_plan` (with `problem.feature`), `attachment_storage_full` (an upload past the organization's
+ * attachment storage), `api_key_paused`
  * (TaskToHuman support paused this key; the message says until when, from the problem's `until`) and `address_blocked`
  * (requests from your network are blocked for a while). Both last until the rule ends: contact support.
  */
@@ -161,6 +163,7 @@ function fallbackCode(status: number): string {
 function classFor(status: number): typeof APIError {
   switch (status) {
     case 400:
+    case 413:
       return ValidationError;
     case 401:
       return AuthenticationError;

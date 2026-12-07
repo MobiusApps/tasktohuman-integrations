@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 (2026-12-07)
+
+- Task files: `upload_attachment(file, name=...)` (`POST /v1/attachments`; bytes, a path or a binary file object) returns a `StagedFile`; `create_task(files=[...])` takes ids, `{"name", "content"}` dicts or paths, uploading the files first, under one idempotency key that stays safe on retry. The same on `AsyncTaskToHuman`.
+- `files` (`TaskFile`) on `Task` and `CallbackTask`; `download_task_attachment` downloads them too.
+- A 413 (`attachment_too_large`) is a `ValidationError`.
+
 ## 0.1.0 (2026-11-27)
 
 - First release, for API `/v1`: `create_task`, `get_task`, `list_tasks`, `cancel_task`, `wait_for_decision`, `get_me`, `get_entitlements`, and the same calls on `AsyncTaskToHuman`.

@@ -1,19 +1,215 @@
-{
-  "url": "/v1/tasks",
-  "method": "POST",
-  "headers": {
-    "idempotency-key": "{{parameters.idempotency_key}}"
+[
+  {
+    "condition": "{{length(parameters.files) >= 1}}",
+    "temp": {
+      "files": []
+    },
+    "url": "/v1/attachments",
+    "method": "POST",
+    "type": "multipart/form-data",
+    "body": {
+      "file": {
+        "value": "{{parameters.files[1].data}}",
+        "options": {
+          "filename": "{{parameters.files[1].name}}"
+        }
+      }
+    },
+    "response": {
+      "temp": {
+        "files": "{{add(temp.files, body.id)}}"
+      }
+    }
   },
-  "body": {
-    "task_type": "{{parameters.task_type}}",
-    "title": "{{parameters.title}}",
-    "payload": "{{parameters.payload}}",
-    "deadline_minutes": "{{parameters.deadline_minutes}}",
-    "urgency": "{{if(parameters.urgent, 'high', undefined)}}",
-    "approvers": "{{parameters.approvers}}",
-    "callback_url": "{{parameters.callback_url}}"
+  {
+    "condition": "{{length(parameters.files) >= 2}}",
+    "url": "/v1/attachments",
+    "method": "POST",
+    "type": "multipart/form-data",
+    "body": {
+      "file": {
+        "value": "{{parameters.files[2].data}}",
+        "options": {
+          "filename": "{{parameters.files[2].name}}"
+        }
+      }
+    },
+    "response": {
+      "temp": {
+        "files": "{{add(temp.files, body.id)}}"
+      }
+    }
   },
-  "response": {
-    "output": "{{body}}"
+  {
+    "condition": "{{length(parameters.files) >= 3}}",
+    "url": "/v1/attachments",
+    "method": "POST",
+    "type": "multipart/form-data",
+    "body": {
+      "file": {
+        "value": "{{parameters.files[3].data}}",
+        "options": {
+          "filename": "{{parameters.files[3].name}}"
+        }
+      }
+    },
+    "response": {
+      "temp": {
+        "files": "{{add(temp.files, body.id)}}"
+      }
+    }
+  },
+  {
+    "condition": "{{length(parameters.files) >= 4}}",
+    "url": "/v1/attachments",
+    "method": "POST",
+    "type": "multipart/form-data",
+    "body": {
+      "file": {
+        "value": "{{parameters.files[4].data}}",
+        "options": {
+          "filename": "{{parameters.files[4].name}}"
+        }
+      }
+    },
+    "response": {
+      "temp": {
+        "files": "{{add(temp.files, body.id)}}"
+      }
+    }
+  },
+  {
+    "condition": "{{length(parameters.files) >= 5}}",
+    "url": "/v1/attachments",
+    "method": "POST",
+    "type": "multipart/form-data",
+    "body": {
+      "file": {
+        "value": "{{parameters.files[5].data}}",
+        "options": {
+          "filename": "{{parameters.files[5].name}}"
+        }
+      }
+    },
+    "response": {
+      "temp": {
+        "files": "{{add(temp.files, body.id)}}"
+      }
+    }
+  },
+  {
+    "condition": "{{length(parameters.files) >= 6}}",
+    "url": "/v1/attachments",
+    "method": "POST",
+    "type": "multipart/form-data",
+    "body": {
+      "file": {
+        "value": "{{parameters.files[6].data}}",
+        "options": {
+          "filename": "{{parameters.files[6].name}}"
+        }
+      }
+    },
+    "response": {
+      "temp": {
+        "files": "{{add(temp.files, body.id)}}"
+      }
+    }
+  },
+  {
+    "condition": "{{length(parameters.files) >= 7}}",
+    "url": "/v1/attachments",
+    "method": "POST",
+    "type": "multipart/form-data",
+    "body": {
+      "file": {
+        "value": "{{parameters.files[7].data}}",
+        "options": {
+          "filename": "{{parameters.files[7].name}}"
+        }
+      }
+    },
+    "response": {
+      "temp": {
+        "files": "{{add(temp.files, body.id)}}"
+      }
+    }
+  },
+  {
+    "condition": "{{length(parameters.files) >= 8}}",
+    "url": "/v1/attachments",
+    "method": "POST",
+    "type": "multipart/form-data",
+    "body": {
+      "file": {
+        "value": "{{parameters.files[8].data}}",
+        "options": {
+          "filename": "{{parameters.files[8].name}}"
+        }
+      }
+    },
+    "response": {
+      "temp": {
+        "files": "{{add(temp.files, body.id)}}"
+      }
+    }
+  },
+  {
+    "condition": "{{length(parameters.files) >= 9}}",
+    "url": "/v1/attachments",
+    "method": "POST",
+    "type": "multipart/form-data",
+    "body": {
+      "file": {
+        "value": "{{parameters.files[9].data}}",
+        "options": {
+          "filename": "{{parameters.files[9].name}}"
+        }
+      }
+    },
+    "response": {
+      "temp": {
+        "files": "{{add(temp.files, body.id)}}"
+      }
+    }
+  },
+  {
+    "condition": "{{length(parameters.files) >= 10}}",
+    "url": "/v1/attachments",
+    "method": "POST",
+    "type": "multipart/form-data",
+    "body": {
+      "file": {
+        "value": "{{parameters.files[10].data}}",
+        "options": {
+          "filename": "{{parameters.files[10].name}}"
+        }
+      }
+    },
+    "response": {
+      "temp": {
+        "files": "{{add(temp.files, body.id)}}"
+      }
+    }
+  },
+  {
+    "url": "/v1/tasks",
+    "method": "POST",
+    "headers": {
+      "idempotency-key": "{{parameters.idempotency_key}}"
+    },
+    "body": {
+      "task_type": "{{parameters.task_type}}",
+      "title": "{{parameters.title}}",
+      "payload": "{{parameters.payload}}",
+      "deadline_minutes": "{{parameters.deadline_minutes}}",
+      "urgency": "{{if(parameters.urgent, 'high', undefined)}}",
+      "approvers": "{{parameters.approvers}}",
+      "callback_url": "{{parameters.callback_url}}",
+      "files": "{{temp.files}}"
+    },
+    "response": {
+      "output": "{{body}}"
+    }
   }
-}
+]

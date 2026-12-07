@@ -164,6 +164,8 @@ export function failure(z: ZObject, response: RawResponse): Error {
   const withCode = (message: string) => (code ? `${message} (${code})` : message);
 
   switch (status) {
+    case 413:
+      return new z.errors.HaltedError(withCode(title ?? "The file is larger than the organization's largest attachment."));
     case 400: {
       const fields = fieldLines(problem.errors);
       const head = title ?? 'TaskToHuman refused some values.';

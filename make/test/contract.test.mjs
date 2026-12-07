@@ -31,12 +31,15 @@ function operations() {
 	for (const [path, item] of Object.entries(doc.paths)) {
 		for (const [method, op] of Object.entries(item)) {
 			if (!['get', 'post', 'put', 'patch', 'delete'].includes(method)) continue;
-			const body = resolve(op.requestBody?.content?.['application/json']?.schema);
+			const content = op.requestBody?.content ?? {};
+			const body = resolve(content['application/json']?.schema);
+			const multipart = resolve(content['multipart/form-data']?.schema);
 			const ok = Object.entries(op.responses ?? {}).find(([status]) => /^2/.test(status))?.[1];
 			const response = resolve(ok?.content?.['application/json']?.schema);
 			ops[`${method.toUpperCase()} ${path}`] = {
 				params: op.parameters ?? [],
 				body,
+				multipart,
 				responseProperties: response?.properties ? Object.keys(response.properties) : undefined,
 			};
 		}
@@ -110,6 +113,13 @@ test('every query parameter and header sent exists in its operation; required on
 test('every body property sent exists in the operation, required ones are sent, and only operations with a body get one', () => {
 	for (const { where, request } of contracted) {
 		const op = ops[match(request.method, request.url)];
+		if (request.type === 'multipart/form-data') {
+			// A file upload: the parts sent are the operation's multipart properties, the required ones included.
+			assert.ok(op.multipart?.properties, `${where}: the operation takes no multipart body`);
+			for (const name of Object.keys(request.body)) assert.ok(name in op.multipart.properties, `${where}: part "${name}" is not in the operation`);
+			for (const name of op.multipart.required ?? []) assert.ok(name in request.body, `${where}: required part "${name}"`);
+			continue;
+		}
 		// Make's editor wants a body on every POST, PUT and PATCH: an empty object where the operation takes none.
 		const empty = request.body && typeof request.body === 'object' && Object.keys(request.body).length === 0;
 		if (request.body === undefined || (empty && !op.body)) {
@@ -127,7 +137,7 @@ test('enumerated values sent are values the API accepts', () => {
 	// urgency has no enum in the document; its description names the two values.
 	const urgency = doc.components.schemas.CreateTaskBody.properties.urgency;
 	assert.ok((urgency.enum ?? []).includes('high') || /\bhigh\b/.test(urgency.description), 'urgency "high"');
-	assert.match(app.get('modules', 'createTask').api.body.urgency, /'high'/);
+	assert.match(app.get('modules', 'createTask').api.at(-1).body.urgency, /'high'/);
 	const states = doc.components.schemas.PublicTaskView.properties.state.enum;
 	assert.deepEqual(app.get('modules', 'searchTasks').expect.find((p) => p.name === 'state').options.map((o) => o.value), states);
 	const op = ops['GET /v1/tasks'];
@@ -150,7 +160,8 @@ test('module inputs that become API values name real properties (task inputs are
 	const body = doc.components.schemas.CreateTaskBody.properties;
 	const create = app.get('modules', 'createTask');
 	for (const p of create.expect) {
-		if (['urgent', 'idempotency_key'].includes(p.name)) continue; // urgency and the Idempotency-Key header
+		// urgency, the Idempotency-Key header, and files (uploaded first, then sent as their ids)
+		if (['urgent', 'idempotency_key'].includes(p.name)) continue;
 		assert.ok(p.name in body, `createTask input ${p.name} is not a CreateTaskBody property`);
 	}
 	const approver = doc.components.schemas.CreateTaskBody.properties.approvers.items.properties;

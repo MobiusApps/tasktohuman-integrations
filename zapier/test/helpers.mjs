@@ -53,12 +53,14 @@ export async function fakeApi(handler) {
     const url = new URL(req.url, 'http://127.0.0.1');
     const text = Buffer.concat(chunks).toString('utf8');
     const form = (req.headers['content-type'] ?? '').startsWith('application/x-www-form-urlencoded');
+    // A file upload is recorded as text only (in `text`).
+    const multipart = (req.headers['content-type'] ?? '').startsWith('multipart/form-data');
     const recorded = {
       method: req.method,
       path: url.pathname,
       query: Object.fromEntries(url.searchParams),
       headers: req.headers,
-      body: !text ? undefined : form ? Object.fromEntries(new URLSearchParams(text)) : JSON.parse(text),
+      body: !text || multipart ? undefined : form ? Object.fromEntries(new URLSearchParams(text)) : JSON.parse(text),
       text,
     };
     const index = requests.push(recorded) - 1;

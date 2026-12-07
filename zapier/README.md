@@ -4,18 +4,19 @@ The [TaskToHuman](https://tasktohuman.com) app for Zapier, built with Zapier's C
 TaskToHuman sends a task to a person (by email, with a secure link) and gives your Zap their decision: approved,
 rejected, edited, done or handed back, or what happened when nobody answered in time.
 
-Status: 1.0.0, not available in Zapier yet. Not published to npm (`"private": true`).
+Status: 1.0.0 approved by Zapier and in its public beta since 2026-12-07; 1.1.0 (task files) is the next version. Not published to npm (`"private": true`).
 
 | Operation | Key | What it does |
 | --- | --- | --- |
 | Trigger **Task Finished** | `task_finished` | Polls `GET /v1/tasks?finished_after=…&expand=details` (the last 30 minutes, newest first). Filters: Task Type, Outcomes, Include Automatic Outcomes. |
-| Action **Create Task** | `create_task` | `POST /v1/tasks` with the chosen task type's fields, the people of its open steps, Deadline, Urgent, Callback URL and Idempotency Key. Returns at once. |
+| Action **Create Task** | `create_task` | `POST /v1/tasks` with the chosen task type's fields, the people of its open steps, Deadline, Urgent, Files, Callback URL and Idempotency Key. Returns at once. |
 | Action **Create Task and Wait for Decision** | `create_task_wait` | Creates the task with a Zapier callback URL as its `callback_url` and pauses the Zap until the person decides (at most 30 days). When the callback arrives, the app reads the task again with `GET /v1/tasks/{id}` and never trusts the posted body. |
 | Action **Cancel Task** | `cancel_task` | `POST /v1/tasks/{id}/cancel`. A task that already finished is returned as it is with `cancelled: false`. |
 | Search **Find Task** | `find_task` | `GET /v1/tasks/{id}`; "nothing found" for a task of another workspace or of the other mode. |
 
 Task Finished, Create Task and Wait for Decision and Find Task also return the files the person sent with the
-decision, ready for the next step: see [Files](#files).
+decision and the files the task was created with, ready for the next step; both creates take files for the people
+answering: see [Files](#files).
 
 ## Connecting
 
@@ -38,8 +39,8 @@ hidden paste, so it never lands on disk or in the shell history:
 ```sh
 cd zapier
 npx zapier-platform push
-read -rs S && [ -n "$S" ] && npx zapier-platform env:set 1.0.0 CLIENT_ID=zapier "CLIENT_SECRET=$S"; unset S
-npx zapier-platform env:get 1.0.0   # two rows; it prints the secret, mind the screen
+read -rs S && [ -n "$S" ] && npx zapier-platform env:set 1.1.0 CLIENT_ID=zapier "CLIENT_SECRET=$S"; unset S
+npx zapier-platform env:get 1.1.0   # two rows; it prints the secret, mind the screen
 npx zapier-platform describe   # shows the OAuth redirect URI
 ```
 
@@ -58,6 +59,12 @@ gh secret set ZAPIER_DEPLOY_KEY --env zapier --repo MobiusApps/tasktohuman-integ
 With a required reviewer on the `zapier` environment, each push to Zapier waits for approval in GitHub. CI uploads
 only: the environment above (`env:set`), `promote` and `migrate` stay by hand. Zapier refuses an upload over a
 promoted version: raise `version` in `package.json` first.
+
+A new version of the live app (for example 1.1.0 after 1.0.0 was promoted): raise `version` in `package.json` and
+give `CHANGELOG.md` a dated entry; CI pushes it on the push to `main` (or `npx zapier-platform push` by hand). Then, by
+hand: `env:set` and `env:get` for the new version (above: the environment belongs to one version), test it in a Zap,
+`npx zapier-platform promote 1.1.0` (Zapier may ask for review of a public app's changes first) and
+`npx zapier-platform migrate 1.0.0 1.1.0` to move existing Zaps (same major only).
 
 Before submitting the app for publishing, make the last test run of Task Finished (and of Find Task) in Zap History a
 task with a file attached: Zapier's check T004 compares the static sample's keys, which include a file, with that run.
@@ -99,6 +106,24 @@ shortened under Zapier's limit, keeping the extension) and type. The request is 
 task ID and the file ID only (both must be UUIDs), never from the `url` in the data. Files are up to about 25 MB and are
 not virus-scanned. A file removed to fit the organization's storage allowance stays listed with File Removed true and
 has no File; a step that still asks for it stops with a message that says so.
+
+### Files for the people answering (task files)
+
+**Files** on Create Task and Create Task and Wait for Decision (a list of Zapier files, up to 10) attaches files the
+people answering see and download on the task page. Zapier hands the app each file as a link; the app downloads the
+bytes (TaskToHuman never fetches a link) and uploads them with `POST /v1/attachments`, then names them in the task's
+`files`. The connection's token goes only to TaskToHuman, never to the file's host. The file's name comes from the
+download's `Content-Disposition`, or else the link's last path segment; TaskToHuman checks the type by name and
+content. Needs the plan feature `page.task_files` (Team and Agency); the same types and size as the files people send
+with an answer (PDF, PNG, JPEG, GIF, WebP, HEIC, text, CSV, DOCX, XLSX, PPTX, ODT, ODS; 10 MB unless the organization
+changed it); at most 60 uploads per hour. A refusal (plan, storage full, type, size) stops the run before the task is
+created. A replayed run with the same Idempotency Key uploads again and still gets the one task (TaskToHuman matches
+the files by content and name).
+
+The task's own files come as line items under `files[]` (Task File, Task File Name, Task File Type, Task File Size
+(Bytes), Task File ID, Task File SHA-256, Task File Removed): on Create Task (the create answer's own, or the uploads'
+answers if it has none), and on Create Task and Wait for Decision, Find Task and Task Finished. **Task File** is a dehydrated file
+like a decision's **File**, downloaded by the same hydrator.
 
 ## Out of credits
 
@@ -152,6 +177,8 @@ These are checked only by an acceptance run in Zapier itself, not by the tests:
 - whether Zapier's check T001 needs a live run of Create Task and Wait for Decision;
 - files: that Zapier runs the `attachmentFile` hydrator when a later step uses **File**, with the connection's
   refreshed token, and shows a removed file's message on that step; and how a Zap maps several files (line items);
+- task files: what Zapier hands over for a **Files** value (a link to the file, with or without `Content-Disposition`)
+  from common apps and from typed text, and that a mapped list reaches the app as an array;
 - the sign-in itself: that Zapier's PKCE uses S256 (TaskToHuman accepts only S256), and that a refresh refused with
   `invalid_grant` makes Zapier ask the user to reconnect.
 

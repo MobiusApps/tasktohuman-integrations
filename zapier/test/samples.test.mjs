@@ -46,9 +46,11 @@ test('every output field key exists in the OpenAPI schema of a task (the flags t
       if (added.includes(field.key)) continue;
       const [parent, child] = field.key.split('[]');
       assert.ok(inSchema(spec, task, parent.split('__')), `${operation.key}: ${field.key}`);
-      // A line-item field (`parent[]key`): the key is an attachment's, or the file itself that this app adds.
+      // A line-item field (`parent[]key`): the key is an attachment's (or a task file's), or the file itself that this
+      // app adds.
       if (child !== undefined && child !== 'file') {
-        assert.ok(inSchema(spec, spec.components.schemas.PublicAttachmentView, [child]), `${operation.key}: ${field.key}`);
+        const item = parent === 'files' ? spec.components.schemas.PublicTaskFileView : spec.components.schemas.PublicAttachmentView;
+        assert.ok(inSchema(spec, item, [child]), `${operation.key}: ${field.key}`);
       }
     }
   }

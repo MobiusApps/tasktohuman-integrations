@@ -190,16 +190,40 @@ test('the polling trigger is a date trigger in the API order, with a Choose-wher
 test('Create a Task: task type select with nested fields, the intended inputs, no owner or chain', () => {
 	const m = app.get('modules', 'createTask');
 	const byName = Object.fromEntries(m.expect.map((p) => [p.name, p]));
-	assert.deepEqual(Object.keys(byName), ['task_type', 'title', 'deadline_minutes', 'urgent', 'approvers', 'callback_url', 'idempotency_key']);
+	assert.deepEqual(Object.keys(byName), ['task_type', 'title', 'deadline_minutes', 'urgent', 'approvers', 'files', 'callback_url', 'idempotency_key']);
 	assert.deepEqual(byName.task_type.options, { store: 'rpc://listTaskTypes', nested: 'rpc://taskTypeFields' });
 	assert.equal(byName.task_type.required, true);
 	assert.deepEqual(byName.deadline_minutes.validate, { min: 1, max: 525600 });
-	assert.equal(m.api.headers['idempotency-key'], '{{parameters.idempotency_key}}');
-	assert.equal(m.api.body.payload, '{{parameters.payload}}', 'the nested fields arrive as one payload collection');
+	const create = m.api.at(-1);
+	assert.equal(create.url, '/v1/tasks');
+	assert.equal(create.headers['idempotency-key'], '{{parameters.idempotency_key}}');
+	assert.equal(create.body.payload, '{{parameters.payload}}', 'the nested fields arrive as one payload collection');
 	const fields = app.get('rpcs', 'taskTypeFields').api.response;
 	assert.equal(fields.iterate, '{{body.fields}}');
 	assert.equal(fields.wrapper[0].name, 'payload');
 	assert.equal(fields.wrapper[0].type, 'collection');
+});
+
+test('Create a Task: Files in Make\'s file shape, each uploaded first (one request per file, at most 10), then sent as ids', () => {
+	const m = app.get('modules', 'createTask');
+	const files = m.expect.find((p) => p.name === 'files');
+	assert.equal(files.type, 'array');
+	assert.deepEqual(files.validate, { maxItems: 10 });
+	assert.deepEqual(files.spec.spec.map((p) => [p.name, p.type, p.semantic]), [['name', 'filename', 'file:name'], ['data', 'buffer', 'file:data']]);
+	const uploads = m.api.slice(0, -1);
+	assert.equal(uploads.length, 10);
+	for (const [i, upload] of uploads.entries()) {
+		const n = i + 1;
+		assert.equal(upload.condition, `{{length(parameters.files) >= ${n}}}`, `upload ${n} runs only when there is an nth file`);
+		assert.equal(upload.url, '/v1/attachments');
+		assert.equal(upload.method, 'POST');
+		assert.equal(upload.type, 'multipart/form-data');
+		assert.deepEqual(upload.body, { file: { value: `{{parameters.files[${n}].data}}`, options: { filename: `{{parameters.files[${n}].name}}` } } });
+		assert.deepEqual(upload.response.temp, { files: '{{add(temp.files, body.id)}}' });
+		assert.equal(upload.response.output, undefined, 'the module outputs the created task');
+	}
+	assert.deepEqual(uploads[0].temp, { files: [] }, 'the first upload starts the list of ids');
+	assert.equal(m.api.at(-1).body.files, '{{temp.files}}');
 });
 
 test('Download an Attachment: two UUID inputs, the task read then the file, the file in Make\'s shape', () => {
@@ -211,7 +235,10 @@ test('Download an Attachment: two UUID inputs, the task read then the file, the 
 	assert.deepEqual(Object.keys(read.response.temp).sort(), ['content_type', 'field', 'name', 'sha256', 'size']);
 	for (const [key, value] of Object.entries(read.response.temp)) {
 		// The API's ids are lower case; the UUID pattern accepts upper case too, so the filter compares lower-cased.
-		assert.equal(value, `{{first(map(body.decision.attachments, '${key}', 'id', lower(parameters.attachment_id)))}}`, `temp.${key}: the attachment with the id asked for`);
+		// A decision's attachment first, else one of the task's own files (which have no field).
+		const decision = `first(map(body.decision.attachments, '${key}', 'id', lower(parameters.attachment_id)))`;
+		const files = `first(map(body.files, '${key}', 'id', lower(parameters.attachment_id)))`;
+		assert.equal(value, key === 'field' ? `{{${decision}}}` : `{{ifempty(${decision}, ${files})}}`, `temp.${key}: the file with the id asked for`);
 	}
 	assert.equal(read.response.output, undefined, 'the task read only fills temp');
 	assert.equal(download.url, '/v1/tasks/{{encodeURL(lower(parameters.task_id))}}/attachments/{{encodeURL(lower(parameters.attachment_id))}}', 'built from the two ids, never from the url in the data');

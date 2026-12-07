@@ -20,6 +20,7 @@ import {
 	requestFile,
 	requestRaw,
 	toNodeApiError,
+	uploadFile,
 	type Task,
 	type TaskPage,
 	type TaskToHumanCredentials,
@@ -81,11 +82,15 @@ export class TaskToHuman implements INodeType {
 				}
 				let result: IDataObject;
 				if (operation === 'create') {
+					const body = createBody.call(this, i);
+					const files = await uploadFiles.call(this, i);
+					if (files.length > 0) body.files = files.map((file) => file.id);
 					result = await request.call(this, 'POST', '/v1/tasks', {
-						body: createBody.call(this, i),
+						body,
 						headers: { 'Idempotency-Key': idempotencyKey.call(this, i) },
 						itemIndex: i,
 					});
+					if (files.length > 0 && !Array.isArray(result.files)) result = { ...result, files };
 				} else if (operation === 'get') {
 					result = await request.call(this, 'GET', `/v1/tasks/${taskIdPath.call(this, i)}`, { itemIndex: i });
 				} else if (operation === 'cancel') {
@@ -164,12 +169,15 @@ async function createAndWait(this: IExecuteFunctions): Promise<INodeExecutionDat
 			});
 		}
 		const body = createBody.call(this, 0, this.getSignedResumeUrl());
-		const task = (await request.call(this, 'POST', '/v1/tasks', {
+		const files = await uploadFiles.call(this, 0);
+		if (files.length > 0) body.files = files.map((file) => file.id);
+		let task = (await request.call(this, 'POST', '/v1/tasks', {
 			body,
 			headers: { 'Idempotency-Key': idempotencyKey.call(this, 0) },
 			itemIndex: 0,
 			forWait: true,
 		})) as Task;
+		if (files.length > 0 && !Array.isArray(task.files)) task = { ...task, files };
 		// Already finished (an idempotent replay of a task decided earlier): its callback may have come before this
 		// execution was waiting, so return it at once.
 		if (!isFinal(task.state)) {
@@ -201,6 +209,38 @@ function createBody(this: IExecuteFunctions, i: number, callbackUrl?: string): I
 	return buildCreateBody(input);
 }
 
+/** The most files a task takes (the API's limit, checked here before anything is uploaded). */
+const MAX_FILES = 10;
+
+/**
+ * Option Files: uploads the item's named binary fields (comma-separated) one by one (POST /v1/attachments) and returns
+ * the staged files, for `files` of the task, and for the output when the create answer has no `files` of its own. The API matches a
+ * retried create by the files' content and names, not their ids, so "Retry On Fail" uploads again and still gets the
+ * one task under the same Idempotency Key.
+ */
+async function uploadFiles(this: IExecuteFunctions, i: number): Promise<IDataObject[]> {
+	const options = this.getNodeParameter('options', i, {}) as IDataObject;
+	const names = (typeof options.files === 'string' ? options.files : '')
+		.split(',')
+		.map((name) => name.trim())
+		.filter((name) => name !== '');
+	if (names.length > MAX_FILES) {
+		throw new NodeOperationError(this.getNode(), `A task takes at most ${MAX_FILES} files; Files names ${names.length}.`, {
+			itemIndex: i,
+		});
+	}
+	const staged: IDataObject[] = [];
+	for (const name of names) {
+		const binary = this.helpers.assertBinaryData(i, name);
+		const content = await this.helpers.getBinaryDataBuffer(i, name);
+		const fileName = binary.fileName || `${name}${binary.fileExtension ? `.${binary.fileExtension}` : ''}`;
+		const file = await uploadFile.call(this, fileName, content, i);
+		delete file.expires_at; // bound to the task now: it no longer expires
+		staged.push(file);
+	}
+	return staged;
+}
+
 function idempotencyKey(this: IExecuteFunctions, i: number): string {
 	const options = this.getNodeParameter('options', i, {}) as IDataObject;
 	const given = typeof options.idempotencyKey === 'string' ? options.idempotencyKey.trim() : '';
@@ -222,14 +262,15 @@ function uuidParameter(this: IExecuteFunctions, name: string, label: string, i: 
 	if (!UUID.test(id)) {
 		throw new NodeOperationError(this.getNode(), `The ${label} is not a TaskToHuman ID (a UUID).`, {
 			itemIndex: i,
-			description: `Map the "id" field: of the task for Task ID, of an entry of decision.attachments for Attachment ID.`,
+			description: `Map the "id" field: of the task for Task ID, of an entry of decision.attachments or files for Attachment ID.`,
 		});
 	}
 	return id;
 }
 
 /**
- * Download Attachment: reads the task for the file's name and type, then downloads the file. Both requests are built
+ * Download Attachment: reads the task for the file's name and type (a decision's attachment or one of the task's files),
+ * then downloads the file. Both requests are built
  * from the two ids (UUIDs), never from the `url` in the data.
  */
 async function downloadAttachment(this: IExecuteFunctions, i: number): Promise<INodeExecutionData> {
@@ -238,12 +279,16 @@ async function downloadAttachment(this: IExecuteFunctions, i: number): Promise<I
 	const binaryProperty = (this.getNodeParameter('binaryPropertyName', i, 'data') as string).trim() || 'data';
 
 	const task = (await request.call(this, 'GET', `/v1/tasks/${taskId}`, { itemIndex: i })) as Task;
-	const list = Array.isArray(task.decision?.attachments) ? (task.decision.attachments as IDataObject[]) : [];
+	// A file the person sent with the decision, or one the task was created with (same download route).
+	const list = [
+		...(Array.isArray(task.decision?.attachments) ? (task.decision.attachments as IDataObject[]) : []),
+		...(Array.isArray(task.files) ? (task.files as IDataObject[]) : []),
+	];
 	const attachment = list.find((entry) => typeof entry.id === 'string' && entry.id.toLowerCase() === attachmentId.toLowerCase());
 	if (!attachment) {
 		throw new NodeOperationError(this.getNode(), 'This task has no file with that Attachment ID.', {
 			itemIndex: i,
-			description: "Map the \"id\" of an entry of the task's decision.attachments.",
+			description: "Map the \"id\" of an entry of the task's decision.attachments or files.",
 		});
 	}
 

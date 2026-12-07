@@ -60,6 +60,7 @@ new TaskToHuman({
 
 await tth.createTask(params, { idempotencyKey?, signal? });   // Task
 await tth.getTask(id, { signal? });                           // Task, with payload and payload_sha256
+await tth.uploadAttachment({ name, content });                // StagedFile: send its id in createTask's files
 await tth.downloadTaskAttachment(id, attachmentId);           // { content: Uint8Array, filename }
 await tth.listTasks({ state?, task_type?, created_after?, created_before?, cursor?, limit? }); // { data: Task[], next_cursor? }, newest first
 await tth.listTasks({ finished_after, cursor?, limit? });    // finished tasks, oldest finished first; next_cursor when there is more
@@ -112,6 +113,45 @@ file of another workspace or mode, or older than your plan's history, throws `No
 A file removed later to fit the organization's storage allowance stays listed with `removed: true` (and `removed_at`,
 `removed_reason`): its `name` is empty and its `size` 0. Downloading it throws `AttachmentRemovedError`
 (`410 attachment_removed`, not retried); skip entries with `attachment.removed`. The task and its decision are kept.
+
+## Files for the people answering (task files)
+
+A task can carry up to 10 files that the people answering see and download on the task page (plan feature
+`page.task_files`, Team and Agency). Pass them in `files`: as `{ name, content }` (bytes, an `ArrayBuffer` or a
+`Blob`), which createTask uploads first, or as ids from `uploadAttachment`.
+
+```ts
+import { openAsBlob } from "node:fs";
+
+const task = await tth.createTask(
+  {
+    task_type: "approve_contract",
+    title: "Sign off the Acme contract?",
+    files: [{ name: "contract.pdf", content: await openAsBlob("./contract.pdf") }],
+  },
+  { idempotencyKey: "contract-acme-2026" },
+);
+
+// Or upload first and send the id (within 24 hours; an unused file is then deleted):
+const staged = await tth.uploadAttachment({ name: "terms.pdf", content: bytes });
+await tth.createTask({ task_type: "approve_contract", files: [staged.id] }, { idempotencyKey: "contract-acme-terms" });
+```
+
+- The same types and size as the files people send with an answer: PDF, PNG, JPEG, GIF, WebP, HEIC, text, CSV, DOCX,
+  XLSX, PPTX, ODT and ODS, checked by name and content; 10 MB unless your organization changed it. Each file belongs to
+  one task. At most 60 uploads per key and hour.
+- The API never fetches a URL: if you have one, download the bytes and pass them.
+- **Retries.** Uploads are retried like other calls (a lost answer may leave an unused copy, deleted after 24 hours).
+  The API matches a retried createTask by the files' content and names, not their ids, so calling createTask again
+  with the same idempotency key and files (after an error, or with `error.idempotencyKey`) uploads them again and
+  still returns the one task. A stream is not accepted: read it into bytes or a `Blob` (`openAsBlob`) so a retry can
+  send it again.
+- createTask, getTask, cancelTask, lists with `expand: "details"` and the callback list them in `task.files` (`id`, `name`,
+  `size`, `content_type`, `sha256`, `url`, and `removed` once removed for storage); download one with
+  `downloadTaskAttachment(task.id, file.id)`, exactly like a decision's attachment.
+- Refusals: `PermissionDeniedError` (`feature_not_in_plan` with `problem.feature` `page.task_files`, or
+  `attachment_storage_full`), `ValidationError` (`attachment_type_not_allowed`; `attachment_too_large` with status
+  413; `task_file_invalid` at `errors["files.0"]` for an unknown, used, expired or repeated id; `attachments_too_many`).
 
 ## Open steps: choose the approver
 
@@ -338,11 +378,11 @@ Every error extends `TaskToHumanError`. API errors are `APIError` subclasses wit
 
 | Class | Status | Examples of `code` |
 | --- | --- | --- |
-| `ValidationError` | 400 | `validation_failed` (see `errors["payload.order_id"]`, `errors["approvers.0"]`; codes such as `chain_override_not_allowed`, `owner_not_allowed_with_chain`), `bad_request` |
+| `ValidationError` | 400, 413 | `validation_failed` (see `errors["payload.order_id"]`, `errors["approvers.0"]`, `errors["files.0"]`; codes such as `chain_override_not_allowed`, `owner_not_allowed_with_chain`, `task_file_invalid`), `bad_request`, `attachment_type_not_allowed`, `attachment_too_large` (413) |
 | `AuthenticationError` | 401 | `unauthorized` |
 | `LimitReachedError` | 402 | `task_limit_reached`, `test_task_limit_reached` |
 | `NotEnoughCreditsError` (a `LimitReachedError`) | 402 | `not_enough_credits`, with `needed`, `available`, `held`, `reason`, `autoBuy` ([Out of credits](#out-of-credits)) |
-| `PermissionDeniedError` | 403 | `feature_not_in_plan` (with `problem.feature`), `open_steps_not_available`, `organization_on_hold`, `api_key_paused` (support paused the key; the message says until when), `address_blocked` |
+| `PermissionDeniedError` | 403 | `feature_not_in_plan` (with `problem.feature`), `attachment_storage_full`, `open_steps_not_available`, `organization_on_hold`, `api_key_paused` (support paused the key; the message says until when), `address_blocked` |
 | `NotFoundError` | 404 | `not_found` |
 | `AttachmentRemovedError` | 410 | `attachment_removed`: the file was removed to fit the storage allowance |
 | `ConflictError` | 409 | `idempotency_conflict`, `task_already_finished` (with `problem.state`, `problem.action`) |
@@ -388,6 +428,7 @@ code that catches every 402 keeps working.
 - **Reads and `createTask`** are retried up to `maxRetries` times on 429, 500, 502, 503, 504, network errors and
   timeouts. A 402 (`LimitReachedError`, `NotEnoughCreditsError`), a 403 and the other 4xx are never retried. `createTask` always sends an `Idempotency-Key` (a generated UUID if you give none), and its retries
   reuse it, so a retry returns the same task.
+- **`uploadAttachment`** is retried the same way; see [task files](#files-for-the-people-answering-task-files).
 - **`cancelTask`** is retried only on 429: a cancel that succeeded but whose answer was lost would otherwise come
   back as a confusing `409 task_already_finished`.
 - A 429 or 503 waits the seconds in `Retry-After` (if it is more than 60, the error is thrown at once with

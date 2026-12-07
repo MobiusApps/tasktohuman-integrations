@@ -4,11 +4,13 @@ import type {
   AttachmentFile,
   CreateTaskParams,
   Entitlements,
+  FileUpload,
   HumanList,
   ListHumansParams,
   ListTaskTypesParams,
   ListTasksParams,
   Me,
+  StagedFile,
   Task,
   TaskList,
   TaskType,
@@ -88,6 +90,10 @@ export class TaskToHuman {
    *
    * For a task type with open steps, name the human of each one in `params.approvers` (see listTaskTypes). For a task
    * type with `chain_override`, `params.chain` may replace its whole chain for this task.
+   *
+   * `params.files` takes ids from uploadAttachment and files (`{ name, content }`), which are uploaded first. If a
+   * call fails after some uploads, call createTask again with the same idempotency key and files: it uploads them again
+   * and the API returns the task once (the unused copies are deleted after 24 hours).
    */
   async createTask(params: CreateTaskParams, options: CreateTaskOptions = {}): Promise<Task> {
     if (typeof params !== "object" || params === null) throw new TypeError("createTask: params must be an object.");
@@ -95,14 +101,25 @@ export class TaskToHuman {
     if (typeof idempotencyKey !== "string" || !IDEMPOTENCY_KEY.test(idempotencyKey)) {
       throw new TypeError("createTask: idempotencyKey must be 1 to 255 printable ASCII characters.");
     }
-    // No approvers (or chain) means no such property at all: the API reads null or [] as a different request body
-    // when it compares a retry with the same Idempotency-Key. Any other value is sent as it is, for the API to judge.
+    // No approvers, chain or files means no such property at all: the API reads null or [] as a different request
+    // body when it compares a retry with the same Idempotency-Key. Any other value is sent as it is, for the API to judge.
     const body: Record<string, unknown> = { ...params };
-    for (const key of ["approvers", "chain"] as const) {
+    for (const key of ["approvers", "chain", "files"] as const) {
       const value = params[key];
       if (value == null || (Array.isArray(value) && value.length === 0)) delete body[key];
     }
     try {
+      // Files given as { name, content } are uploaded first, one at a time, and sent by id. The API matches a retry by
+      // the files' content and names, not their ids: calling createTask again with the same key and files uploads
+      // them again and returns the same task.
+      if (Array.isArray(body["files"])) {
+        const files: unknown[] = [];
+        for (const file of body["files"] as unknown[]) {
+          const upload = typeof file === "object" && file !== null;
+          files.push(upload ? (await this.uploadAttachment(file as FileUpload, options)).id : file);
+        }
+        body["files"] = files;
+      }
       return await this.#send<Task>({
         method: "POST",
         path: "/v1/tasks",
@@ -118,6 +135,29 @@ export class TaskToHuman {
   }
 
   /**
+   * Uploads one file for a task you create next (POST /v1/attachments): send the returned `id` in createTask's
+   * `files` within 24 hours (`expires_at`); unused, the file is deleted then. Or pass `{ name, content }` in `files`
+   * and createTask uploads it for you. Each file belongs to one task. The same types and size as the files people send
+   * with an answer (PDF, images, text, CSV, Office and OpenDocument files; 10 MB unless your organization changed
+   * it). Needs the plan feature `page.task_files`. The API does not fetch URLs: download the bytes yourself.
+   *
+   * Errors: PermissionDeniedError (`feature_not_in_plan` with `problem.feature`, or `attachment_storage_full`),
+   * ValidationError (`attachment_type_not_allowed`, or 413 `attachment_too_large`), RateLimitError (60 uploads per
+   * key and hour). Retried like the other calls; a retry after a lost answer may leave an unused copy, deleted after
+   * 24 hours.
+   */
+  async uploadAttachment(file: FileUpload, options: CallOptions = {}): Promise<StagedFile> {
+    if (typeof file?.name !== "string" || file.name.trim() === "") throw new TypeError("uploadAttachment: file.name is required.");
+    const content = file.content;
+    if (!(content instanceof Blob || content instanceof Uint8Array || content instanceof ArrayBuffer)) {
+      throw new TypeError("uploadAttachment: file.content must be a Uint8Array, an ArrayBuffer or a Blob (read a stream into bytes first).");
+    }
+    const form = new FormData();
+    form.append("file", content instanceof Blob ? content : new Blob([content as BlobPart]), file.name);
+    return this.#send<StagedFile>({ method: "POST", path: "/v1/attachments", form, retry: "safe", signal: options.signal });
+  }
+
+  /**
    * Reads one task (GET /v1/tasks/{id}), with its payload and, once decided, the decision with its comment, response
    * `fields` and `attachments`.
    */
@@ -126,8 +166,9 @@ export class TaskToHuman {
   }
 
   /**
-   * Downloads a file the person sent with their answer (GET /v1/tasks/{id}/attachments/{attachmentId}):
-   * `attachmentId` is the `id` of an entry of `decision.attachments`. The request is built from the two ids, never
+   * Downloads a file the person sent with their answer, or one the task was created with
+   * (GET /v1/tasks/{id}/attachments/{attachmentId}): `attachmentId` is the `id` of an entry of
+   * `decision.attachments` or of the task's `files`. The request is built from the two ids, never
    * from the entry's `url`, so your key goes only to `baseUrl`. Files are not virus-scanned. A task or file of another
    * workspace or mode, or older than your plan's history, throws NotFoundError; a file removed to fit the
    * organization's storage allowance (listed with `removed: true`) throws AttachmentRemovedError.

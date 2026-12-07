@@ -54,12 +54,22 @@ Creates a task (`POST /v1/tasks`) and continues at once with the task (its `id`,
   - **Approvers:** the person of each open step of the task type (step number + person ID or email address).
   - **Chain:** this task's own chain, for task types that allow it: each step is one person, or several separated by
     commas for a consensus step, with how long it waits.
+  - **Files (Input Binary Fields):** files for the people answering to see and download on the task page: the names
+    of the input item's binary fields, separated by commas (for example `data, contract`; up to 10). Each is uploaded
+    first (`POST /v1/attachments`), then named in the task's `files`. The output then has `files`: the create answer's own
+    (`id`, `name`, `size`, `content_type`, `sha256`, `url`), or, if it has none, those of the uploads. The plan feature `page.task_files` (Team and Agency), the same types
+    and size as the files people send with an answer (PDF, PNG, JPEG, GIF, WebP, HEIC, text, CSV, DOCX, XLSX, PPTX,
+    ODT, ODS; 10 MB unless your organization changed it), at most 60 uploads per hour. TaskToHuman never fetches a
+    URL: to attach a file from a link, download it first (HTTP Request node, response format File). With **Retry On
+    Fail**, the files are uploaded again and the same Idempotency Key still creates the task once (TaskToHuman matches
+    the files by content and name).
 
 ### Create and Wait for Decision
 
 Creates the task with n8n's signed resume URL as its callback URL, then **pauses the workflow** until TaskToHuman
 sends the decision. The output is the decided task (the callback body: `id`, `state`, `decision` with `action`,
-`automatic`, `comment`, edited `payload`, …) with `callback_received: true`.
+`automatic`, `comment`, edited `payload`, the task's `files` when it has some, …) with `callback_received: true`.
+The **Files** option works as in Create.
 
 Requirements:
 
@@ -93,7 +103,8 @@ Do not use this operation from an AI agent tool call: the agent would wait as lo
 
 ### Get
 
-`GET /v1/tasks/{id}`: the task with its payload, its `payload_sha256` and the decision's comment and edited values.
+`GET /v1/tasks/{id}`: the task with its payload, its `payload_sha256`, its `files` and the decision's comment and
+edited values.
 
 ### Get Many
 
@@ -103,11 +114,12 @@ otherwise **Limit** sets how many.
 
 ### Download Attachment
 
-A file the person sent with their decision, as n8n binary data for the next nodes (send it by email, upload it to
-cloud storage…). The task, the trigger and Create and Wait for Decision list the files in `decision.attachments`.
+A file the person sent with their decision, or one the task was created with, as n8n binary data for the next nodes
+(send it by email, upload it to cloud storage…). The task, the trigger and Create and Wait for Decision list the
+person's files in `decision.attachments` and the task's own files in `files`.
 
-- **Task ID** and **Attachment ID** (the `id` of an entry of `decision.attachments`). For every file of a task, put a
-  **Split Out** node on `decision.attachments` first. Both must be TaskToHuman IDs (UUIDs): anything else, such as a
+- **Task ID** and **Attachment ID** (the `id` of an entry of `decision.attachments` or `files`). For every file of a
+  task, put a **Split Out** node on `decision.attachments` (or `files`) first. Both must be TaskToHuman IDs (UUIDs): anything else, such as a
   URL or a path, stops the node before any request.
 - **Put Output File in Field:** the binary property that gets the file (default `data`).
 

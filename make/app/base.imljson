@@ -29,6 +29,10 @@
         "type": "DataError",
         "message": "[404] Not found in this workspace and mode (a test connection sees only test tasks)."
       },
+      "413": {
+        "type": "DataError",
+        "message": "[{{statusCode}}] {{ifempty(body.title, 'TaskToHuman answered with an error.')}} {{ifempty(body.detail, '')}} {{ifempty(body.code, '')}}{{if(body.errors, ' Fields: ' + join(keys(body.errors), ', '), '')}}"
+      },
       "409": {
         "type": "DuplicateDataError",
         "message": "[{{statusCode}}] {{ifempty(body.title, 'TaskToHuman answered with an error.')}} {{ifempty(body.detail, '')}} {{ifempty(body.code, '')}}{{if(body.errors, ' Fields: ' + join(keys(body.errors), ', '), '')}}"

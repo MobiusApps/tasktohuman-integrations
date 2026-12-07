@@ -25,7 +25,9 @@ import type {
   Quorum,
   QuorumAnswer,
   RoutingRuleRef,
+  StagedFile,
   Task,
+  TaskFile,
   TaskList,
   TaskType,
   TaskTypeField,
@@ -54,6 +56,7 @@ export const TASK_KEYS: Shape<Task> = {
   payload_sha256: ["optional", "nullable"],
   urgency: ["optional", "non-null"],
   tags: ["optional", "nullable"],
+  files: ["optional", "nullable"],
 };
 
 export const DECISION_KEYS: Shape<Decision> = {
@@ -117,6 +120,28 @@ export const CREATE_TASK_KEYS: Shape<CreateTaskParams> = {
   approvers: ["optional", "nullable"],
   chain: ["optional", "nullable"],
   urgency: ["optional", "nullable"],
+  files: ["optional", "nullable"],
+};
+
+export const TASK_FILE_KEYS: Shape<TaskFile> = {
+  id: ["required", "non-null"],
+  name: ["required", "non-null"],
+  size: ["required", "non-null"],
+  content_type: ["required", "non-null"],
+  sha256: ["required", "non-null"],
+  url: ["required", "non-null"],
+  removed: ["optional", "non-null"],
+  removed_at: ["optional", "nullable"],
+  removed_reason: ["optional", "nullable"],
+};
+
+export const STAGED_FILE_KEYS: Shape<StagedFile> = {
+  id: ["required", "non-null"],
+  name: ["required", "non-null"],
+  size: ["required", "non-null"],
+  content_type: ["required", "non-null"],
+  sha256: ["required", "non-null"],
+  expires_at: ["required", "non-null"],
 };
 
 /** The keys of one `approvers` entry; `human` and `email` exclude each other in the SDK type. */
@@ -258,6 +283,7 @@ export const CALLBACK_TASK_KEYS: Shape<CallbackTask> = {
   urgency: ["optional", "non-null"],
   tags: ["optional", "non-null"],
   routing: ["optional", "non-null"],
+  files: ["optional", "non-null"],
   escalations: ["required", "non-null"],
   created_at: ["required", "non-null"],
 };

@@ -54,6 +54,15 @@ class AsyncClientTests(unittest.IsolatedAsyncioTestCase):
             await self.client.cancel_task(TASK_ID)
         self.assertEqual(ctx.exception.code, "task_already_finished")
 
+    async def test_upload_and_create_with_files(self) -> None:
+        upload = self.api.queue_fixture("upload-file")
+        staged = await self.client.upload_attachment(b"x", name="contract.pdf")
+        self.assertEqual(staged, upload["response"]["body"])
+        self.api.queue_fixture("upload-file")
+        self.api.queue_fixture("create")
+        await self.client.create_task("approve_refund", files=[{"name": "contract.pdf", "content": b"x"}])
+        self.assertEqual(self.api.requests[-1].json()["files"], [staged["id"]])
+
     async def test_urgency_and_download(self) -> None:
         self.api.queue_fixture("create")
         await self.client.create_task("approve_refund", urgency="high")

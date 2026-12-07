@@ -894,6 +894,150 @@ class AttachmentTests(ClientTestCase):
         self.assertEqual(self.api.requests, [])
 
 
+class TaskFileTests(ClientTestCase):
+    def staged(self) -> dict[str, Any]:
+        return dict(fixture("upload-file")["response"]["body"])
+
+    def test_upload_sends_one_multipart_part_named_file(self) -> None:
+        self.api.queue_fixture("upload-file")
+        staged = self.client.upload_attachment(b"%PDF-1.7 x", name="contract.pdf")
+        self.assertEqual(staged, self.staged())
+        sent = self.api.requests[0]
+        self.assertEqual((sent.method, sent.path), ("POST", "/v1/attachments"))
+        self.assertEqual(sent.headers["authorization"], f"Bearer {API_KEY}")
+        content_type = sent.headers["content-type"]
+        self.assertTrue(content_type.startswith("multipart/form-data; boundary="))
+        boundary = content_type.split("boundary=", 1)[1]
+        self.assertEqual(
+            sent.body,
+            (
+                f"--{boundary}\r\n"
+                'Content-Disposition: form-data; name="file"; filename="contract.pdf"\r\n'
+                "Content-Type: application/octet-stream\r\n\r\n"
+                "%PDF-1.7 x\r\n"
+                f"--{boundary}--\r\n"
+            ).encode(),
+        )
+        self.assertNotIn("idempotency-key", sent.headers)
+
+    def test_upload_reads_a_path_or_a_file_object_once_and_sends_it_again_on_a_retry(self) -> None:
+        import io
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "Relatório \"final\".txt"
+            path.write_bytes(b"from disk")
+            self.api.queue(503, {"title": "Unavailable.", "status": 503, "code": "server_error"})
+            self.api.queue_fixture("upload-file")
+            self.client.upload_attachment(path)
+        self.assertEqual(len(self.api.requests), 2)
+        for sent in self.api.requests:
+            self.assertIn('filename="Relatório %22final%22.txt"'.encode(), sent.body)
+            self.assertIn(b"from disk", sent.body)
+
+        stream = io.BytesIO(b"from a stream")
+        self.api.queue(502, {"title": "Bad gateway.", "status": 502, "code": "server_error"})
+        self.api.queue_fixture("upload-file")
+        self.client.upload_attachment(stream, name="notes.txt")
+        self.assertEqual([b"from a stream" in r.body for r in self.api.requests[2:]], [True, True])
+
+    def test_upload_refuses_a_missing_name_or_text_before_sending(self) -> None:
+        import io
+
+        with self.assertRaises(ValueError):
+            self.client.upload_attachment(b"x")
+        with self.assertRaises(ValueError):
+            self.client.upload_attachment(b"x", name=" ")
+        with self.assertRaises(TypeError):
+            self.client.upload_attachment(io.StringIO("text"), name="a.txt")  # type: ignore[arg-type]
+        self.assertEqual(self.api.requests, [])
+
+    def test_upload_refusals_are_typed_and_not_retried(self) -> None:
+        self.api.queue(403, {"title": "Not in your plan.", "status": 403, "code": "feature_not_in_plan", "feature": "page.task_files"})
+        self.api.queue(403, {"title": "Storage full.", "status": 403, "code": "attachment_storage_full"})
+        self.api.queue(400, {"title": "Type not allowed.", "status": 400, "code": "attachment_type_not_allowed"})
+        self.api.queue(413, {"title": "Too large.", "status": 413, "code": "attachment_too_large"})
+        expected = [
+            (PermissionDeniedError, "feature_not_in_plan"),
+            (PermissionDeniedError, "attachment_storage_full"),
+            (ValidationError, "attachment_type_not_allowed"),
+            (ValidationError, "attachment_too_large"),
+        ]
+        for cls, code in expected:
+            with self.subTest(code), self.assertRaises(cls) as ctx:
+                self.client.upload_attachment(b"x", name="a.exe")
+            self.assertEqual(ctx.exception.code, code)
+        self.assertEqual(len(self.api.requests), 4)
+
+    def test_create_uploads_files_first_in_order_and_sends_their_ids(self) -> None:
+        from pathlib import Path
+        import tempfile
+
+        other_id = "01a1e3b2-77c4-7d21-9a0e-5b2f6c3d0002"
+        staged = self.staged()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "terms.pdf"
+            path.write_bytes(b"terms")
+            self.api.queue_fixture("upload-file")
+            self.api.queue(201, {**staged, "id": "01a1e3b2-77c4-7d21-9a0e-5b2f6c3d0003"})
+            self.api.queue(201, notified_task())
+            self.client.create_task(
+                "approve_contract",
+                files=[{"name": "contract.pdf", "content": b"contract"}, other_id, path],
+                idempotency_key="contract-7",
+            )
+        self.assertEqual([r.path for r in self.api.requests], ["/v1/attachments", "/v1/attachments", "/v1/tasks"])
+        self.assertIn(b'filename="terms.pdf"', self.api.requests[1].body)
+        sent = self.api.requests[2]
+        self.assertEqual(sent.headers["idempotency-key"], "contract-7")
+        self.assertEqual(sent.json()["files"], [staged["id"], other_id, "01a1e3b2-77c4-7d21-9a0e-5b2f6c3d0003"])
+
+    def test_files_are_left_out_when_none_or_empty(self) -> None:
+        for files in (None, []):
+            self.api.queue(201, notified_task())
+            self.client.create_task("approve_refund", files=files)
+            self.assertNotIn("files", self.api.requests[-1].json())
+
+    def test_a_failed_upload_carries_the_idempotency_key_and_the_same_call_creates_the_task_once(self) -> None:
+        self.api.queue(429, {"title": "Slow down.", "status": 429, "code": "rate_limited"}, headers={"Retry-After": "3600"})
+        files: list[Any] = [{"name": "contract.pdf", "content": b"contract"}]
+        with self.assertRaises(RateLimitError) as ctx:
+            self.client.create_task("approve_contract", files=files)
+        key = ctx.exception.idempotency_key
+        self.assertIsNotNone(key)
+        self.api.queue_fixture("upload-file")
+        self.api.queue(201, notified_task())
+        self.client.create_task("approve_contract", files=files, idempotency_key=key)
+        self.assertEqual([r.path for r in self.api.requests], ["/v1/attachments", "/v1/attachments", "/v1/tasks"])
+        self.assertEqual(self.api.requests[-1].headers["idempotency-key"], key)
+
+    def test_an_invalid_file_id_names_the_entry(self) -> None:
+        errors = {"files.0": [{"code": "task_file_invalid", "message": "This file cannot be used."}]}
+        self.api.queue(400, {"title": "Validation failed.", "status": 400, "code": "validation_failed", "errors": errors})
+        with self.assertRaises(ValidationError) as ctx:
+            self.client.create_task("approve_contract", files=["01a1e3b2-77c4-7d21-9a0e-5b2f6c3d0002"])
+        self.assertEqual(ctx.exception.errors["files.0"][0]["code"], "task_file_invalid")
+
+    def test_get_task_lists_the_files_and_download_reads_one(self) -> None:
+        staged = self.staged()
+        file = {
+            "id": staged["id"],
+            "name": "contract.pdf",
+            "size": 8,
+            "content_type": "application/pdf",
+            "sha256": staged["sha256"],
+            "url": f"{self.api.base_url}/v1/tasks/{TASK_ID}/attachments/{staged['id']}",
+        }
+        self.api.queue(200, {**fixture("get")["response"]["body"], "files": [file]})
+        self.api.queue(200, raw=b"contract", headers={"Content-Type": "application/octet-stream", "Content-Disposition": 'attachment; filename="contract.pdf"'})
+        task = self.client.get_task(TASK_ID)
+        self.assertEqual(task.get("files"), [file])
+        download = self.client.download_task_attachment(TASK_ID, (task.get("files") or [])[0]["id"])
+        self.assertEqual(download, tasktohuman.AttachmentFile(b"contract", "contract.pdf"))
+        self.assertEqual(self.api.requests[1].path, f"/v1/tasks/{TASK_ID}/attachments/{staged['id']}")
+
+
 class RedirectTests(ClientTestCase):
     def test_redirects_are_refused_and_not_followed(self) -> None:
         target = FakeAPI().start()

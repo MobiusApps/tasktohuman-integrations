@@ -49,9 +49,10 @@ else:
 
 | Method | API |
 | --- | --- |
-| `create_task(task_type, *, title, payload, callback_url, deadline_minutes, owner, approvers, chain, urgency, idempotency_key)` | `POST /v1/tasks` |
+| `create_task(task_type, *, title, payload, callback_url, deadline_minutes, owner, approvers, chain, urgency, files, idempotency_key)` | `POST /v1/tasks` (uploads the files given as bytes or paths first) |
+| `upload_attachment(file, *, name=None)` | `POST /v1/attachments`: a file for a task you create next, as a `StagedFile` (`id`, `expires_at`, …) |
 | `get_task(task_id)` | `GET /v1/tasks/{id}`: with `payload`, `payload_sha256` and the decision's `fields` and `attachments` |
-| `download_task_attachment(task_id, attachment_id)` | `GET /v1/tasks/{id}/attachments/{attachmentId}`: a file of the decision, as `AttachmentFile(content, filename)` |
+| `download_task_attachment(task_id, attachment_id)` | `GET /v1/tasks/{id}/attachments/{attachmentId}`: a file of the decision or of the task, as `AttachmentFile(content, filename)` |
 | `list_tasks(*, state, task_type, created_after, created_before, finished_after, cursor, limit, expand)` | `GET /v1/tasks`: one page, newest first, `limit` 1 to 100 (default 50), no payloads or comments; paged with `cursor`. With `finished_after`: finished tasks only, oldest finished first; add `expand="details"` for each task as `get_task` returns it (25 per page) |
 | `iter_tasks(*, state, task_type, created_after, created_before, finished_after, cursor, limit, expand)` | every page of `list_tasks`, one task at a time |
 | `cancel_task(task_id)` | `POST /v1/tasks/{id}/cancel` |
@@ -230,6 +231,31 @@ for attachment in decision.get("attachments") or []:
 
 A file removed later to fit the organization's storage allowance stays listed with `removed: True` (and `removed_at`, `removed_reason`): its `name` is empty and its `size` 0. Downloading it raises `AttachmentRemovedError` (`410 attachment_removed`, not retried); skip entries where `attachment.get("removed")` is true. The task and its decision are kept.
 
+### Files for the people answering (task files)
+
+A task can carry up to 10 files that the people answering see and download on the task page (plan feature `page.task_files`, Team and Agency). Pass them in `files`: as `{"name": ..., "content": bytes}` or a `pathlib.Path`, which `create_task` uploads first, or as ids from `upload_attachment`.
+
+```python
+from pathlib import Path
+
+task = tth.create_task(
+    "approve_contract",
+    title="Sign off the Acme contract?",
+    files=[Path("contract.pdf"), {"name": "summary.txt", "content": summary.encode()}],
+    idempotency_key="contract-acme-2026",
+)
+
+# Or upload first and send the id (within 24 hours; an unused file is then deleted):
+staged = tth.upload_attachment(pdf_bytes, name="terms.pdf")  # bytes, a path or a binary file object
+tth.create_task("approve_contract", files=[staged["id"]], idempotency_key="contract-acme-terms")
+```
+
+- The same types and size as the files people send with an answer: PDF, PNG, JPEG, GIF, WebP, HEIC, text, CSV, DOCX, XLSX, PPTX, ODT and ODS, checked by name and content; 10 MB unless your organization changed it. Each file belongs to one task. At most 60 uploads per key and hour.
+- The API never fetches a URL: if you have one, download the bytes and pass them.
+- **Retries.** Each file is read into memory once (a file object too), so a retried upload sends the same bytes; a lost answer may leave an unused copy, deleted after 24 hours. The API matches a retried `create_task` by the files' content and names, not their ids, so calling `create_task` again with the same `idempotency_key` and files (after an error, with `err.idempotency_key`) uploads them again and still returns the one task.
+- `create_task`, `get_task`, `cancel_task`, `list_tasks(expand="details")` and the callback list them in `task.get("files")` (`id`, `name`, `size`, `content_type`, `sha256`, `url`, and `removed` once removed for storage); download one with `download_task_attachment(task["id"], file["id"])`, exactly like a decision's attachment.
+- Refusals: `PermissionDeniedError` (`feature_not_in_plan` with `problem["feature"]` `page.task_files`, or `attachment_storage_full`), `ValidationError` (`attachment_type_not_allowed`; `attachment_too_large` with status 413; `task_file_invalid` at `errors["files.0"]` for an unknown, used, expired or repeated id; `attachments_too_many`).
+
 ### Consensus steps
 
 A task on a consensus step (several people, N approvals) also has `quorum`: `needed`, `approvals`, `rejections`, `outcome` (`met`, `override`, `rejected`, `not_met`, or `None` while open) and `answers`, one per person. The key is absent on single-human tasks, so read it with `task.get("quorum")`.
@@ -320,11 +346,11 @@ except ValidationError as err:
 
 | Error | When |
 | --- | --- |
-| `ValidationError` | 400 (`validation_failed` with `errors`, such as `errors["approvers.0"]`; codes such as `chain_override_not_allowed`, `owner_not_allowed_with_chain`) |
+| `ValidationError` | 400 (`validation_failed` with `errors`, such as `errors["approvers.0"]` or `errors["files.0"]`; codes such as `chain_override_not_allowed`, `owner_not_allowed_with_chain`, `task_file_invalid`; `attachment_type_not_allowed`), 413 `attachment_too_large` |
 | `AuthenticationError` | 401 |
 | `LimitReachedError` | 402 (`task_limit_reached`, `test_task_limit_reached`) |
 | `NotEnoughCreditsError` | 402 `not_enough_credits`, a `LimitReachedError` with `needed`, `available`, `held`, `reason`, `auto_buy` ([Out of credits](#out-of-credits)) |
-| `PermissionDeniedError` | 403 (`feature_not_in_plan` with `problem["feature"]`, `open_steps_not_available`, organization states, `api_key_paused` with `problem["until"]` when support paused the key, `address_blocked`) |
+| `PermissionDeniedError` | 403 (`feature_not_in_plan` with `problem["feature"]`, `attachment_storage_full`, `open_steps_not_available`, organization states, `api_key_paused` with `problem["until"]` when support paused the key, `address_blocked`) |
 | `NotFoundError` | 404 |
 | `AttachmentRemovedError` | 410 `attachment_removed`: the file was removed to fit the storage allowance |
 | `ConflictError` | 409 (`idempotency_conflict`, `task_already_finished` with `state` and `action`) |
@@ -358,7 +384,7 @@ It is not retried: a retry cannot succeed until the organization has credits. An
 
 ## Retries and timeouts
 
-- `get_task`, `download_task_attachment`, `list_tasks`, `list_task_types`, `get_task_type`, `list_humans`, `get_me`, `get_entitlements` and `create_task` (always with the same idempotency key) are retried on 429, 5xx and network errors. `cancel_task` is retried on 429 only. 402 and other 4xx are never retried.
+- `get_task`, `download_task_attachment`, `list_tasks`, `list_task_types`, `get_task_type`, `list_humans`, `get_me`, `get_entitlements`, `upload_attachment` and `create_task` (always with the same idempotency key) are retried on 429, 5xx and network errors. `cancel_task` is retried on 429 only. 402 and other 4xx are never retried.
 - `max_retries=2` by default: waits of 0.5 s then 1 s, or the `Retry-After` of a 429 or 503. A `Retry-After` over 60 s is not waited for: the error is raised at once with `retry_after` set.
 - `timeout=30.0` seconds applies to **each attempt**. With retries, one call can take longer (at most about two minutes with the defaults and 60 s `Retry-After`s). Set `max_retries=0` to handle retries yourself.
 - Redirects are refused: the API never redirects, and following one would send your key elsewhere.

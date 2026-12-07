@@ -10,10 +10,10 @@ Make. Nothing here runs on TaskToHuman's servers, and the app calls only the pub
 
 | Module | Type | API |
 | --- | --- | --- |
-| Create a Task | action | `POST /v1/tasks`: task type (a list), the type's fields, title, deadline, urgent, approvers for open steps, callback URL, Idempotency Key |
+| Create a Task | action | `POST /v1/attachments` for each of Files (up to 10), then `POST /v1/tasks`: task type (a list), the type's fields, title, deadline, urgent, approvers for open steps, files, callback URL, Idempotency Key |
 | Get a Task | action | `GET /v1/tasks/{id}` |
 | Cancel a Task | action | `POST /v1/tasks/{id}/cancel`; a task that is already finished stops the run with a DataError (add an Ignore or Resume error handler if that is expected) |
-| Download an Attachment | action | `GET /v1/tasks/{id}` (the file's name, type, size and SHA-256), then `GET /v1/tasks/{id}/attachments/{attachmentId}`: one file a person sent with the decision, as File Name and Data for the next modules |
+| Download an Attachment | action | `GET /v1/tasks/{id}` (the file's name, type, size and SHA-256), then `GET /v1/tasks/{id}/attachments/{attachmentId}`: one file a person sent with the decision, or one the task was created with, as File Name and Data for the next modules |
 | Search Tasks | search | `GET /v1/tasks`: state, task type, created after/before, Limit; follows `next_cursor` |
 | Watch Finished Tasks | polling trigger | `GET /v1/tasks?finished_after=…&expand=details`: task type, Limit, "Choose where to start" (filter outcomes with a Make filter after it) |
 | Watch Finished Tasks (Instant) | instant trigger | a dedicated webhook you paste as the task's callback URL; each task is read again with `GET /v1/tasks/{id}` |
@@ -55,6 +55,23 @@ size of a file in a scenario depends on the scenario owner's Make plan (Free 5 M
 MB, Enterprise 1,000 MB; source: Make's help, "Working with files", help.make.com): a file above it fails on Make's
 side, not in TaskToHuman. A file removed to fit the organization's storage allowance (`removed: true`) stops with a
 DataError that says so; an ID of another workspace or mode is a 404.
+
+### Files for the people answering (task files)
+
+**Files** on Create a Task attaches up to 10 files that the people answering see and download on the task page: add
+one entry per file and map **File Name** and **Data** from any module that outputs a file (an HTTP "Get a file", a
+cloud-storage download, an email attachment). The module uploads each with `POST /v1/attachments` (one request per
+file, in order), then creates the task with their ids in `files`. TaskToHuman never fetches a link: to attach a file
+from a URL, download it with Make's HTTP module first. Needs the plan feature `page.task_files` (Team and Agency); the
+same types and size as the files people send with an answer (PDF, PNG, JPEG, GIF, WebP, HEIC, text, CSV, DOCX, XLSX,
+PPTX, ODT, ODS; 10 MB unless the organization changed it), checked by name and content; at most 60 uploads per hour.
+A refused upload (plan or full storage: InvalidConfigurationError; type or size: DataError) stops the module before
+the task is created. With an Idempotency Key, running the scenario again uploads the files again and still returns
+the one task (TaskToHuman matches the files by content and name).
+
+The task's own files are listed in `files` (ID, file name, size, type, SHA-256, removed) by Create a Task, Get a Task,
+Cancel a Task and both Watch Finished Tasks triggers (Search Tasks leaves them out, like the decision's files). To
+use a task file in the scenario, give **Download an Attachment** the Task ID and the file's ID (`files[].id`).
 
 ### Waiting for a decision: two scenarios
 
@@ -181,7 +198,12 @@ IML expressions to check in Make:
   `switch(item.type, 'number', 'number', 'boolean', 'boolean', 'email', 'email', 'url', 'url', 'text')`,
   `item.type === 'long_text'`,
   `if(item.sensitive, 'Shown only on the task page, masked until revealed. Make keeps what you map here in its run history.', '')`
-- `modules/createTask/api.json`: `if(parameters.urgent, 'high', undefined)`
+- `modules/createTask/api.json`: `if(parameters.urgent, 'high', undefined)`; the file uploads, one request per file
+  (confirm with 0, 1, 2 and 10 files that each request runs only for an existing file, that the module still outputs
+  the created task when later uploads are skipped, and that `files` is left out of the body without files), each
+  request's condition: `length(parameters.files) >= 1`, `length(parameters.files) >= 2`, `length(parameters.files) >= 3`, `length(parameters.files) >= 4`, `length(parameters.files) >= 5`, `length(parameters.files) >= 6`, `length(parameters.files) >= 7`, `length(parameters.files) >= 8`, `length(parameters.files) >= 9`, `length(parameters.files) >= 10`; its file (Make's arrays count from 1): `parameters.files[1].data`, `parameters.files[2].data`, `parameters.files[3].data`, `parameters.files[4].data`, `parameters.files[5].data`, `parameters.files[6].data`, `parameters.files[7].data`, `parameters.files[8].data`, `parameters.files[9].data`, `parameters.files[10].data`; its name: `parameters.files[1].name`, `parameters.files[2].name`, `parameters.files[3].name`, `parameters.files[4].name`, `parameters.files[5].name`, `parameters.files[6].name`, `parameters.files[7].name`, `parameters.files[8].name`, `parameters.files[9].name`, `parameters.files[10].name`; and the list of ids
+  that the first upload's request-level `temp` starts as `[]` (confirm that the ids reach `files` in order):
+  `add(temp.files, body.id)`
 - `modules/downloadAttachment/api.json`: `encodeURL(lower(parameters.task_id))`,
   `encodeURL(lower(parameters.attachment_id))`, `lower(parameters.task_id)`, `lower(parameters.attachment_id)` (the
   API's ids are lower case; the input pattern also accepts upper case); the file's metadata from the task read (also
@@ -190,7 +212,12 @@ IML expressions to check in Make:
   `first(map(body.decision.attachments, 'field', 'id', lower(parameters.attachment_id)))`,
   `first(map(body.decision.attachments, 'size', 'id', lower(parameters.attachment_id)))`,
   `first(map(body.decision.attachments, 'content_type', 'id', lower(parameters.attachment_id)))`,
-  `first(map(body.decision.attachments, 'sha256', 'id', lower(parameters.attachment_id)))`
+  `first(map(body.decision.attachments, 'sha256', 'id', lower(parameters.attachment_id)))`, each but `field` with the task's
+  own files as the fallback (confirm with a task file's id that File Name and Content Type are filled):
+  `ifempty(first(map(body.decision.attachments, 'name', 'id', lower(parameters.attachment_id))), first(map(body.files, 'name', 'id', lower(parameters.attachment_id))))`,
+  `ifempty(first(map(body.decision.attachments, 'size', 'id', lower(parameters.attachment_id))), first(map(body.files, 'size', 'id', lower(parameters.attachment_id))))`,
+  `ifempty(first(map(body.decision.attachments, 'content_type', 'id', lower(parameters.attachment_id))), first(map(body.files, 'content_type', 'id', lower(parameters.attachment_id))))`,
+  `ifempty(first(map(body.decision.attachments, 'sha256', 'id', lower(parameters.attachment_id))), first(map(body.files, 'sha256', 'id', lower(parameters.attachment_id))))`
 - `modules/getTask/api.json`, `modules/cancelTask/api.json`: `encodeURL(parameters.id)`;
   cancel's 409 message: `ifempty(body.state, 'finished')`
 - `modules/watchFinishedTasks/api.json`: `if(data.lastDate, addMinutes(data.lastDate, -2), '2000-01-01T00:00:00Z')`,

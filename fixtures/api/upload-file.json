@@ -1,0 +1,23 @@
+{
+  "title": "Upload a file for a task",
+  "operation": "uploadTaskFile",
+  "request": {
+    "method": "POST",
+    "path": "/v1/attachments",
+    "file": "contract.pdf"
+  },
+  "response": {
+    "status": 201,
+    "headers": {
+      "Content-Type": "application/json; charset=utf-8"
+    },
+    "body": {
+      "id": "01a1e3b2-77c4-7d21-9a0e-5b2f6c3d9999",
+      "name": "contract.pdf",
+      "size": 48213,
+      "content_type": "application/pdf",
+      "sha256": "9f2c1e7a54b0d3c8e6f1a2b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8",
+      "expires_at": "2026-11-17T09:19:20Z"
+    }
+  }
+}

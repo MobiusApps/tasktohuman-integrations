@@ -47,7 +47,7 @@ class APIError(TaskToHumanError):
 
 
 class ValidationError(APIError):
-    """400: fix the request. ``errors`` names each field (``payload.<key>``)."""
+    """400, or 413 ``attachment_too_large``: fix the request. ``errors`` names each field (``payload.<key>``, ``files.<n>``)."""
 
 
 class AuthenticationError(APIError):
@@ -116,10 +116,12 @@ class NotEnoughCreditsError(LimitReachedError):
 class PermissionDeniedError(APIError):
     """403: the plan or the organization's state does not allow this. Never retried.
 
-    Among the codes: ``api_key_paused`` (TaskToHuman support paused this key;
+    Among the codes: ``feature_not_in_plan`` (with ``problem["feature"]``),
+    ``attachment_storage_full`` (an upload past the organization's attachment
+    storage), ``api_key_paused`` (TaskToHuman support paused this key;
     ``problem["until"]`` and the message say until when) and
     ``address_blocked`` (requests from your network are blocked for a while).
-    Both last until the rule ends: contact support.
+    The last two last until the rule ends: contact support.
     """
 
 
@@ -189,6 +191,7 @@ class SignatureVerificationError(TaskToHumanError):
 
 _BY_STATUS: dict[int, type[APIError]] = {
     400: ValidationError,
+    413: ValidationError,
     401: AuthenticationError,
     402: LimitReachedError,
     403: PermissionDeniedError,

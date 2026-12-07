@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import ssl
 import time
@@ -10,7 +11,7 @@ import uuid
 from datetime import datetime, timezone
 from email.message import Message
 from email.utils import collapse_rfc2231_value
-from typing import Any, AsyncIterator, Callable, Iterator, Sequence, cast
+from typing import IO, Any, AsyncIterator, Callable, Iterator, Sequence, Union, cast
 
 from ._errors import TaskToHumanError, WaitTimeoutError
 from ._http import DEFAULT_BASE_URL, Transport
@@ -20,8 +21,10 @@ from ._types import (
     AttachmentFile,
     ChainStep,
     Entitlements,
+    FileUpload,
     HumanList,
     Me,
+    StagedFile,
     Task,
     TaskList,
     TaskType,
@@ -63,6 +66,33 @@ def _filename(headers: Message) -> str | None:
         if key == "filename" and isinstance(value, str) and plain is None:
             plain = value
     return plain
+
+
+FileSource = Union[bytes, str, "os.PathLike[str]", IO[bytes]]
+"""What ``upload_attachment`` reads: bytes, a path (``str`` or ``pathlib.Path``) or a binary file object."""
+
+
+def _read_file(file: FileSource, name: str | None) -> tuple[str, bytes]:
+    # Everything is read into memory once (the API takes 10 MB unless changed), so a retry sends the same bytes:
+    # a file object or stream is never read twice.
+    if isinstance(file, (bytes, bytearray, memoryview)):
+        content = bytes(file)
+    elif isinstance(file, (str, os.PathLike)):
+        with open(file, "rb") as f:
+            content = f.read()
+        name = name if name is not None else os.path.basename(os.fspath(file))
+    elif hasattr(file, "read"):
+        content = file.read()
+        if not isinstance(content, bytes):
+            raise TypeError("upload_attachment: the file object must be opened in binary mode")
+        source = getattr(file, "name", None)
+        if name is None and isinstance(source, str):
+            name = os.path.basename(source)
+    else:
+        raise TypeError("upload_attachment: file must be bytes, a path or a binary file object")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("upload_attachment: name is required (the type is checked by name and content)")
+    return name, content
 
 
 _IDEMPOTENCY_KEY = re.compile(r"[\x21-\x7e](?:[\x20-\x7e]{0,253}[\x21-\x7e])?")
@@ -126,6 +156,7 @@ class TaskToHuman:
         approvers: Sequence[Approver] | None = None,
         chain: Sequence[ChainStep] | None = None,
         urgency: str | None = None,
+        files: Sequence[str | FileUpload | os.PathLike[str]] | None = None,
         idempotency_key: str | None = None,
     ) -> Task:
         """Create a task and notify its first human (``POST /v1/tasks``).
@@ -151,6 +182,15 @@ class TaskToHuman:
         task is marked in the app and its email subjects start with [Urgent];
         it never changes a timer. A routing rule of the workspace may change
         it, and the chain and tags.
+
+        ``files`` (plan feature ``page.task_files``): up to 10 files for the
+        people answering to download, in the order shown. Each is an id from
+        ``upload_attachment``, a ``{"name": ..., "content": bytes}`` dict or a
+        ``pathlib.Path``; the last two are uploaded first. The API matches a
+        retry by the files' content and names, not their ids: calling
+        ``create_task`` again with the same ``idempotency_key`` and files
+        uploads them again and returns the same task (unused copies are
+        deleted after 24 hours). Left out of the request when ``None`` or empty.
         """
         fields: dict[str, Any] = {
             "task_type": task_type,
@@ -172,20 +212,53 @@ class TaskToHuman:
         if not isinstance(key, str) or not _IDEMPOTENCY_KEY.fullmatch(key):
             raise ValueError("idempotency_key must be 1 to 255 printable ASCII characters, no space at either end")
         try:
+            if files:
+                body["files"] = [self._file_id(file) for file in files]
             return cast(Task, self._transport.request("POST", "/v1/tasks", body=body, headers={"Idempotency-Key": key}))
         except TaskToHumanError as err:
             err.idempotency_key = key
             raise
+
+    def _file_id(self, file: str | FileUpload | os.PathLike[str]) -> str:
+        if isinstance(file, str):
+            return file
+        if isinstance(file, dict):
+            return self.upload_attachment(file["content"], name=file["name"])["id"]
+        return self.upload_attachment(file)["id"]
+
+    def upload_attachment(self, file: FileSource, *, name: str | None = None) -> StagedFile:
+        """Upload one file for a task you create next (``POST /v1/attachments``).
+
+        ``file`` is bytes (then ``name`` is required), a path or a binary file
+        object (the name defaults to the file's). Send the returned ``id`` in
+        ``create_task(files=[...])`` within 24 hours (``expires_at``); unused,
+        the file is deleted then. Each file belongs to one task. The same types
+        and size as the files people send with an answer (PDF, images, text,
+        CSV, Office and OpenDocument files; 10 MB unless your organization
+        changed it), checked by name and content. Needs the plan feature
+        ``page.task_files``. The API never fetches a URL: download the bytes.
+
+        The file is read into memory once, so a retry sends the same bytes.
+        Retried like the other calls; a retry after a lost answer may leave an
+        unused copy, deleted after 24 hours. Raises ``PermissionDeniedError``
+        (``feature_not_in_plan``, ``attachment_storage_full``),
+        ``ValidationError`` (``attachment_type_not_allowed``, or 413
+        ``attachment_too_large``) and ``RateLimitError`` (60 uploads per key and hour).
+        """
+        filename, content = _read_file(file, name)
+        return cast(StagedFile, self._transport.request("POST", "/v1/attachments", upload=(filename, content)))
 
     def get_task(self, task_id: str) -> Task:
         """One task, with its ``payload``, ``payload_sha256`` and the decision's comment, fields and attachments."""
         return cast(Task, self._transport.request("GET", _task_path(task_id)))
 
     def download_task_attachment(self, task_id: str, attachment_id: str) -> AttachmentFile:
-        """A file the person sent with their answer (``GET /v1/tasks/{id}/attachments/{attachmentId}``).
+        """A file the person sent with their answer, or one the task was created with
+        (``GET /v1/tasks/{id}/attachments/{attachmentId}``).
 
         ``attachment_id`` is the ``id`` of an entry of ``decision["attachments"]``
-        (from ``get_task``, ``cancel_task`` or the callback); the request is
+        or of the task's ``files`` (from ``get_task``, ``cancel_task`` or the
+        callback); the request is
         built from the two ids, never from the entry's ``url``, so the key only
         goes to ``base_url``. Returns the bytes and the file name. Files are not
         virus-scanned. A task or file of another workspace or mode, or older
@@ -407,6 +480,7 @@ class AsyncTaskToHuman:
         approvers: Sequence[Approver] | None = None,
         chain: Sequence[ChainStep] | None = None,
         urgency: str | None = None,
+        files: Sequence[str | FileUpload | os.PathLike[str]] | None = None,
         idempotency_key: str | None = None,
     ) -> Task:
         return await asyncio.to_thread(
@@ -420,8 +494,12 @@ class AsyncTaskToHuman:
             approvers=approvers,
             chain=chain,
             urgency=urgency,
+            files=files,
             idempotency_key=idempotency_key,
         )
+
+    async def upload_attachment(self, file: FileSource, *, name: str | None = None) -> StagedFile:
+        return await asyncio.to_thread(self._sync.upload_attachment, file, name=name)
 
     async def get_task(self, task_id: str) -> Task:
         return await asyncio.to_thread(self._sync.get_task, task_id)

@@ -81,6 +81,56 @@ class Attachment(_AttachmentRequired, total=False):
     """Why the file was removed: ``storage_allowance``; ``None`` while it is there."""
 
 
+class _TaskFileRequired(TypedDict):
+    id: str
+    name: str
+    size: int
+    content_type: str
+    sha256: str
+    url: str
+
+
+class TaskFile(_TaskFileRequired, total=False):
+    """A file the task was created with (PublicTaskFileView), for the people answering.
+
+    Download it with ``download_task_attachment``, exactly like a decision's
+    attachment. A file removed later to fit the organization's storage
+    allowance stays listed with ``removed: True``: its ``name`` is empty, its
+    ``size`` 0, and downloading it raises ``AttachmentRemovedError``.
+    """
+
+    removed: bool
+    """True when the file was removed to fit the organization's storage allowance."""
+    removed_at: str | None
+    """When the file was removed (ISO 8601), ``None`` while it is there."""
+    removed_reason: str | None
+    """Why the file was removed: ``storage_allowance``; ``None`` while it is there."""
+
+
+class StagedFile(TypedDict):
+    """A file uploaded by ``upload_attachment`` (PublicStagedFileView).
+
+    Send its ``id`` in ``create_task(files=[...])`` before ``expires_at``
+    (24 hours after the upload); unused, it is deleted then. ``name`` is the
+    name as stored (sanitized), ``content_type`` the type detected from the
+    content.
+    """
+
+    id: str
+    name: str
+    size: int
+    content_type: str
+    sha256: str
+    expires_at: str
+
+
+class FileUpload(TypedDict):
+    """A file for ``create_task(files=[...])`` to upload first: its name and its bytes."""
+
+    name: str
+    content: bytes
+
+
 @dataclass(frozen=True)
 class AttachmentFile:
     """A downloaded file, as returned by ``download_task_attachment``.
@@ -169,7 +219,9 @@ class Task(_TaskRequired, total=False):
     task as ``get_task`` does. ``quorum`` is present only when the task's current or
     final step is a consensus step. ``urgency`` is ``normal`` or ``high``
     (from ``create_task`` or a routing rule); ``tags`` are the tags a routing
-    rule added (empty when none).
+    rule added (empty when none). ``files`` are the files the task was
+    created with, on ``create_task`` and the calls that carry ``payload``, and
+    only when the task has files: read them with ``task.get("files") or []``.
     """
 
     payload: dict[str, Any] | None
@@ -177,6 +229,7 @@ class Task(_TaskRequired, total=False):
     payload_sha256: str | None
     urgency: str
     tags: list[str] | None
+    files: list[TaskFile] | None
 
 
 class _TaskListRequired(TypedDict):
@@ -358,13 +411,15 @@ class CallbackTask(_CallbackTaskRequired, total=False):
     ``quorum`` is present only after a consensus step. ``urgency`` (``normal``
     or ``high``), ``tags`` (the ones a routing rule added) and ``routing`` are
     always sent, but optional here so callbacks sent before them still fit:
-    read them with ``task.get("urgency", "normal")``.
+    read them with ``task.get("urgency", "normal")``. ``files`` (the files
+    the task was created with) is present only when it has some.
     """
 
     quorum: Quorum
     urgency: str
     tags: list[str]
     routing: CallbackRouting
+    files: list[TaskFile]
 
 
 class FieldMessage(TypedDict):

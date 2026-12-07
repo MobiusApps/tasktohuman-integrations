@@ -17,6 +17,6 @@
     "validate": {
       "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
     },
-    "help": "The ID of one of the task's Decision > Attachments. To download every file, put an Iterator on Decision > Attachments before this module."
+    "help": "The ID of one of the task's Decision > Attachments, or of its Files (attached when it was created). To download every file, put an Iterator on Decision > Attachments (or Files) before this module."
   }
 ]

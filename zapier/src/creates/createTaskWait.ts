@@ -6,7 +6,7 @@ import { FINAL_STATES, call, segment, type Task } from '../api.js';
 import { withFiles } from '../attachments.js';
 import { buildCreateBody, empty, getTaskType, taskTypeInputFields } from '../fields.js';
 import { resolvedTask, resolvedTaskWithFile, finishedTaskOutputFields } from '../samples.js';
-import { createTaskRequest, deadlineInput, idempotencyInput, taskTypeInput, titleInput, urgentInput } from './createTask.js';
+import { createTaskRequest, deadlineInput, filesInput, idempotencyInput, taskTypeInput, titleInput, urgentInput } from './createTask.js';
 
 /** Zapier resumes a waiting step only within 30 days. */
 export const MAX_WAIT_MINUTES = 43_200;
@@ -65,6 +65,7 @@ export const createTaskWait = defineCreate({
       taskTypeInputFields,
       { ...deadlineInput, helpText: '1 to 43200 (30 days). Empty: the task type\'s deadline.' },
       urgentInput,
+      filesInput,
       {
         ...idempotencyInput,
         helpText: 'A unique value, such as an order ID. A repeat run stops with an error.',
