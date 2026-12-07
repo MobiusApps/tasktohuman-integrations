@@ -168,8 +168,9 @@ the app: the first upload, which creates it, is done by hand (above). Once:
    have, the check step fails before anything changes (`--update-only`): check that the token and `MAKE_ZONE` belong
    to the account and zone that own the app, or set `MAKE_APP_NAME`.
 
-Without `MAKE_API_KEY` or `MAKE_ZONE` the job fails with "the make environment lacks the secret …" and uploads
-nothing. CI never runs `--set-common`: give the connection its client secret by hand (step 5 above, once per app),
+Without `MAKE_API_KEY` or `MAKE_ZONE` the job ends green with the notice "the make environment has no secret …" and
+uploads nothing. Make gives API tokens only to organizations on a paid plan (the **Add token** dialog lists no
+organization otherwise), so on a free plan neither this job nor `scripts/upload.mjs` can upload. CI never runs `--set-common`: give the connection its client secret by hand (step 5 above, once per app),
 and run the acceptance scenarios in Make after an upload ("What only Make can prove"). Uploading by hand as above
 stays possible.
 

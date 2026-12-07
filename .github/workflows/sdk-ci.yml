@@ -696,18 +696,23 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: What the upload changes (reads only)
+        id: check
         env:
           MAKE_API_KEY: ${{ secrets.MAKE_API_KEY }}
           MAKE_ZONE: ${{ secrets.MAKE_ZONE }}
           MAKE_APP_NAME: ${{ vars.MAKE_APP_NAME || secrets.MAKE_APP_NAME }}
         run: |
           if [[ -z "$MAKE_API_KEY" || -z "$MAKE_ZONE" ]]; then
-            echo "::error::The make environment lacks the secret MAKE_API_KEY or MAKE_ZONE (make/README.md, Owner setup). Nothing was uploaded."
-            exit 1
+            # Not set up (yet): the job stays green and says so, so the run is not red while uploads are done by hand.
+            echo "::notice::The make environment has no secret MAKE_API_KEY or MAKE_ZONE (make/README.md, Owner setup): nothing was uploaded to Make."
+            echo "Make upload not configured: nothing was uploaded." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
           node scripts/upload.mjs --check --update-only
+          echo "configured=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload to Make
+        if: steps.check.outputs.configured == 'true'
         env:
           MAKE_API_KEY: ${{ secrets.MAKE_API_KEY }}
           MAKE_ZONE: ${{ secrets.MAKE_ZONE }}
