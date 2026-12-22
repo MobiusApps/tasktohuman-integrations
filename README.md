@@ -361,6 +361,9 @@ Create both environments in the repository's **Settings**, **Environments**, wit
 
 3. In the `nuget` environment, add the **variable** (not a secret) `NUGET_USER`: the nuget.org profile name of the person
    who made the policy, not the e-mail address.
+4. The repository runs only the actions on its allow-list (**Settings**, **Actions**, **General**): add
+   `NuGet/login@*` there, next to `pypa/gh-action-pypi-publish@*`. Without it the whole workflow is refused at start
+   ("startup failure"), and no job runs.
 
 There is no API key to store: each publish gets its own, which lives one hour.
 
