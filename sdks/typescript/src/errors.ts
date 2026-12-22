@@ -1,6 +1,7 @@
 import type { FieldMessage, Problem, Task } from "./types.js";
 
-// Every error the SDK throws extends TaskToHumanError. None of them carries the request, its headers or the API key.
+// Every error the SDK throws extends TaskToHumanError. None of them carries the request, its headers, the API key,
+// a token, a sign-in code or a PKCE verifier.
 
 export class TaskToHumanError extends Error {
   /**
@@ -42,7 +43,7 @@ export class APIError extends TaskToHumanError {
 
 /** 400, or 413 `attachment_too_large` (a file over the organization's size limit): fix the request and send it again. */
 export class ValidationError extends APIError {}
-/** 401: the API key is missing, malformed, unknown or revoked. */
+/** 401: the API key or access token is missing, malformed, unknown, expired or revoked. */
 export class AuthenticationError extends APIError {}
 /** 402: a monthly allowance or a cap is reached, or (as NotEnoughCreditsError) the organization is out of credits. */
 export class LimitReachedError extends APIError {}
@@ -124,6 +125,32 @@ export class ServerError extends APIError {}
 
 /** The request did not get an answer: a network failure, a timeout or a refused redirect. `cause` has the detail. */
 export class APIConnectionError extends TaskToHumanError {}
+
+/**
+ * An OAuth sign-in step failed. Branch on `code`: the server's `error` (such as `invalid_grant`, `invalid_client`,
+ * `invalid_target` or `temporarily_unavailable`), `access_denied` when the person cancelled, or one of the SDK's own
+ * checks: `state_mismatch`, `issuer_mismatch`, `invalid_callback`, `invalid_response`.
+ */
+export class OAuthError extends TaskToHumanError {
+  readonly code: string;
+  /** The HTTP status of the server's answer; null when there was none (a check of the callback failed). */
+  readonly status: number | null;
+  /** Seconds from the Retry-After header, when there was one. */
+  readonly retryAfter: number | null;
+
+  constructor(message: string, code: string, status: number | null = null, retryAfter: number | null = null) {
+    super(message);
+    this.code = code;
+    this.status = status;
+    this.retryAfter = retryAfter;
+  }
+}
+
+/**
+ * The connection is over (revoked, unused for 60 days, or its refresh token was used after it was replaced): the
+ * person must sign in again. An `OAuthSession` that threw this keeps throwing it.
+ */
+export class SignInRequiredError extends OAuthError {}
 
 /** waitForDecision ran out of time. `task` is the last state seen. */
 export class WaitTimeoutError extends TaskToHumanError {

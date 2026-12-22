@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0 (2026-12-22)
+
+- OAuth sign-in for products that connect to other people's workspaces: `OAuthClient` (`register_client`, `create_authorization`, `parse_callback`, `exchange_code`, `refresh`, `revoke`), with PKCE and no client secret; `AsyncOAuthClient` has the same calls.
+- `OAuthSession` and `AsyncOAuthSession` renew a connection's tokens by themselves, one refresh at a time, and give them to `on_tokens` to store before they are used. `TokenSet` goes to and from plain JSON.
+- `TaskToHuman` and `AsyncTaskToHuman` take `access_token=` or `token_source=` instead of the API key (exactly one). With a `token_source`, a 401 `invalid_token` passes the refused token to the source (`refused_token`) and sends the request once more.
+- `OAuthError` and `SignInRequiredError`.
+
 ## 0.2.0 (2026-12-07)
 
 - Task files: `upload_attachment(file, name=...)` (`POST /v1/attachments`; bytes, a path or a binary file object) returns a `StagedFile`; `create_task(files=[...])` takes ids, `{"name", "content"}` dicts or paths, uploading the files first, under one idempotency key that stays safe on retry. The same on `AsyncTaskToHuman`.

@@ -67,12 +67,9 @@ class FakeAPI:
             def _handle(self) -> None:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length) if length else b""
-                api.requests.append(
-                    Recorded(self.command, self.path, {k.lower(): v for k, v in self.headers.items()}, body)
-                )
-                reply = api.replies.pop(0) if api.replies else api.default
-                if reply is None:
-                    reply = Reply(599, raw=b"no reply queued")
+                request = Recorded(self.command, self.path, {k.lower(): v for k, v in self.headers.items()}, body)
+                api.requests.append(request)
+                reply = api.answer(request)
                 if reply.drop:
                     self.close_connection = True
                     return
@@ -110,6 +107,11 @@ class FakeAPI:
     def stop(self) -> None:
         self._server.shutdown()
         self._server.server_close()
+
+    def answer(self, request: Recorded) -> Reply:
+        """The reply to one request; a test server may override it."""
+        reply = self.replies.pop(0) if self.replies else self.default
+        return reply if reply is not None else Reply(599, raw=b"no reply queued")
 
     def queue(self, status: int = 200, body: Any = None, **kwargs: Any) -> None:
         self.replies.append(Reply(status, body, **kwargs))

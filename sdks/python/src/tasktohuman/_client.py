@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import contextvars
+import functools
+import inspect
 import os
 import re
 import ssl
@@ -11,10 +15,11 @@ import uuid
 from datetime import datetime, timezone
 from email.message import Message
 from email.utils import collapse_rfc2231_value
-from typing import IO, Any, AsyncIterator, Callable, Iterator, Sequence, Union, cast
+from typing import IO, Any, AsyncIterator, Awaitable, Callable, Iterator, ParamSpec, Sequence, TypeVar, Union, cast
 
 from ._errors import TaskToHumanError, WaitTimeoutError
-from ._http import DEFAULT_BASE_URL, Transport
+from ._http import DEFAULT_BASE_URL, Credential, Transport, header_safe
+from ._oauth import AsyncTokenSource, TokenSource
 from ._types import (
     FINISHED_STATES,
     Approver,
@@ -30,6 +35,9 @@ from ._types import (
     TaskType,
     TaskTypeList,
 )
+
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
 
 _UUID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
 
@@ -116,10 +124,35 @@ def _page_query(limit: int | None, cursor: str | None) -> dict[str, str]:
     return query
 
 
+def _credential(api_key: str | None, access_token: str | None, token_source: TokenSource | None) -> Credential:
+    """The one credential given. Never echo it: it may be a real one with a stray newline."""
+    if sum(value is not None for value in (api_key, access_token, token_source)) != 1:
+        raise ValueError(
+            "give exactly one of api_key (a tth_live_/tth_test_ key), access_token and token_source"
+        )
+    if token_source is not None:
+        if not callable(getattr(token_source, "access_token", None)):
+            raise ValueError("token_source must have an access_token() method, such as an OAuthSession")
+        return token_source
+    credential = header_safe(api_key if api_key is not None else access_token)
+    if credential is None:
+        if api_key is not None:
+            raise ValueError("api_key must be a tth_live_/tth_test_ key (printable ASCII, no spaces)")
+        raise ValueError("access_token must be an access token (printable ASCII, no spaces)")
+    return credential
+
+
 class TaskToHuman:
     """Client for the TaskToHuman public API (``/v1``).
 
     Server-side only: never ship the API key to a browser or an app.
+
+    Give exactly one of ``api_key``, ``access_token`` (from an OAuth sign-in,
+    sent as it is; it lasts 15 minutes and you renew it yourself) and
+    ``token_source`` (an ``OAuthSession``, which renews it by itself, or your
+    own). A token source is asked before every request; when the API refuses its
+    token (401 ``invalid_token``), it is told so once, and the request is sent
+    once more with the token it returns.
 
     ``timeout`` applies to each attempt. A call can take longer when it is
     retried: up to ``max_retries`` more attempts, after a 0.5 s then 1 s
@@ -128,19 +161,22 @@ class TaskToHuman:
 
     def __init__(
         self,
-        api_key: str,
+        api_key: str | None = None,
         *,
+        access_token: str | None = None,
+        token_source: TokenSource | None = None,
         base_url: str = DEFAULT_BASE_URL,
         timeout: float = 30.0,
         max_retries: int = 2,
         ssl_context: ssl.SSLContext | None = None,
     ) -> None:
-        self._transport = Transport(api_key, base_url, timeout, max_retries, ssl_context)
+        credential = _credential(api_key, access_token, token_source)
+        self._transport = Transport(credential, base_url, timeout, max_retries, ssl_context)
         self._sleep: Callable[[float], None] = time.sleep
         self._clock: Callable[[], float] = time.monotonic
 
     def __repr__(self) -> str:
-        return f"TaskToHuman(base_url={self._transport.base_url!r}, api_key='***')"
+        return f"TaskToHuman(base_url={self._transport.base_url!r}, credential='***')"
 
     # Tasks
 
@@ -443,6 +479,39 @@ class TaskToHuman:
         return cast(Entitlements, self._transport.request("GET", "/v1/entitlements"))
 
 
+_calling_loop: contextvars.ContextVar[asyncio.AbstractEventLoop] = contextvars.ContextVar("tasktohuman_loop")
+
+
+class _LoopTokenSource:
+    """An async token source for the sync client in a worker thread: its coroutine runs on the caller's event loop.
+
+    A source without async works too: it then runs in the worker thread.
+    """
+
+    def __init__(self, source: TokenSource | AsyncTokenSource) -> None:
+        self._source = source
+
+    def access_token(self, *, refused_token: str | None = None) -> str:
+        result = self._source.access_token(refused_token=refused_token)
+        if not inspect.isawaitable(result):
+            return result
+        waiting: Awaitable[str] = result
+
+        async def wait() -> str:
+            return await waiting
+
+        loop = _calling_loop.get()
+        future = asyncio.run_coroutine_threadsafe(wait(), loop)
+        while True:
+            try:
+                return future.result(timeout=1)
+            except concurrent.futures.TimeoutError:
+                if future.done():  # the source's own TimeoutError, or an answer that came just now
+                    return future.result()
+                if loop.is_closed():  # nobody will ever answer: do not keep this thread
+                    raise RuntimeError("the event loop closed before the token source answered") from None
+
+
 class AsyncTaskToHuman:
     """The same calls as :class:`TaskToHuman`, awaitable.
 
@@ -450,23 +519,51 @@ class AsyncTaskToHuman:
     so there are no extra dependencies. A call already in flight cannot be
     interrupted, only bounded by ``timeout``. ``wait_for_decision`` sleeps with
     ``asyncio.sleep`` between checks.
+
+    ``token_source`` may be an ``AsyncOAuthSession`` or any object whose
+    ``access_token`` is a coroutine method (it runs on your event loop), or a
+    sync one such as an ``OAuthSession`` (it runs in the worker thread).
     """
 
     def __init__(
         self,
-        api_key: str,
+        api_key: str | None = None,
         *,
+        access_token: str | None = None,
+        token_source: TokenSource | AsyncTokenSource | None = None,
         base_url: str = DEFAULT_BASE_URL,
         timeout: float = 30.0,
         max_retries: int = 2,
         ssl_context: ssl.SSLContext | None = None,
     ) -> None:
         self._sync = TaskToHuman(
-            api_key, base_url=base_url, timeout=timeout, max_retries=max_retries, ssl_context=ssl_context
+            api_key,
+            access_token=access_token,
+            token_source=None if token_source is None else _LoopTokenSource(token_source),
+            base_url=base_url,
+            timeout=timeout,
+            max_retries=max_retries,
+            ssl_context=ssl_context,
+        )
+        # With a token source, calls wait in their threads for the source, which may itself need asyncio.to_thread:
+        # threads of their own, so that waiting calls can never use up the ones it needs.
+        self._executor = (
+            None
+            if token_source is None
+            else concurrent.futures.ThreadPoolExecutor(thread_name_prefix="tasktohuman")
         )
 
     def __repr__(self) -> str:
-        return f"AsyncTaskToHuman(base_url={self._sync._transport.base_url!r}, api_key='***')"
+        return f"AsyncTaskToHuman(base_url={self._sync._transport.base_url!r}, credential='***')"
+
+    async def _run(self, func: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> _T:
+        """``func`` in a worker thread."""
+        if self._executor is None:
+            return await asyncio.to_thread(func, *args, **kwargs)
+        loop = asyncio.get_running_loop()
+        context = contextvars.copy_context()
+        context.run(_calling_loop.set, loop)
+        return await loop.run_in_executor(self._executor, functools.partial(context.run, func, *args, **kwargs))
 
     async def create_task(
         self,
@@ -483,7 +580,7 @@ class AsyncTaskToHuman:
         files: Sequence[str | FileUpload | os.PathLike[str]] | None = None,
         idempotency_key: str | None = None,
     ) -> Task:
-        return await asyncio.to_thread(
+        return await self._run(
             self._sync.create_task,
             task_type,
             title=title,
@@ -499,13 +596,13 @@ class AsyncTaskToHuman:
         )
 
     async def upload_attachment(self, file: FileSource, *, name: str | None = None) -> StagedFile:
-        return await asyncio.to_thread(self._sync.upload_attachment, file, name=name)
+        return await self._run(self._sync.upload_attachment, file, name=name)
 
     async def get_task(self, task_id: str) -> Task:
-        return await asyncio.to_thread(self._sync.get_task, task_id)
+        return await self._run(self._sync.get_task, task_id)
 
     async def download_task_attachment(self, task_id: str, attachment_id: str) -> AttachmentFile:
-        return await asyncio.to_thread(self._sync.download_task_attachment, task_id, attachment_id)
+        return await self._run(self._sync.download_task_attachment, task_id, attachment_id)
 
     async def list_tasks(
         self,
@@ -519,7 +616,7 @@ class AsyncTaskToHuman:
         limit: int | None = None,
         expand: str | None = None,
     ) -> TaskList:
-        return await asyncio.to_thread(
+        return await self._run(
             self._sync.list_tasks,
             state=state,
             task_type=task_type,
@@ -562,7 +659,7 @@ class AsyncTaskToHuman:
                 return
 
     async def cancel_task(self, task_id: str) -> Task:
-        return await asyncio.to_thread(self._sync.cancel_task, task_id)
+        return await self._run(self._sync.cancel_task, task_id)
 
     async def wait_for_decision(
         self,
@@ -586,18 +683,18 @@ class AsyncTaskToHuman:
             interval = min(interval * 2, max_interval)
 
     async def list_task_types(self, *, limit: int | None = None, cursor: str | None = None) -> TaskTypeList:
-        return await asyncio.to_thread(self._sync.list_task_types, limit=limit, cursor=cursor)
+        return await self._run(self._sync.list_task_types, limit=limit, cursor=cursor)
 
     async def get_task_type(self, key: str) -> TaskType:
-        return await asyncio.to_thread(self._sync.get_task_type, key)
+        return await self._run(self._sync.get_task_type, key)
 
     async def list_humans(
         self, *, group: str | None = None, limit: int | None = None, cursor: str | None = None
     ) -> HumanList:
-        return await asyncio.to_thread(self._sync.list_humans, group=group, limit=limit, cursor=cursor)
+        return await self._run(self._sync.list_humans, group=group, limit=limit, cursor=cursor)
 
     async def get_me(self) -> Me:
-        return await asyncio.to_thread(self._sync.get_me)
+        return await self._run(self._sync.get_me)
 
     async def get_entitlements(self) -> Entitlements:
-        return await asyncio.to_thread(self._sync.get_entitlements)
+        return await self._run(self._sync.get_entitlements)

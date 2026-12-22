@@ -193,7 +193,7 @@
             "description": "Unauthorized",
             "headers": {
               "WWW-Authenticate": {
-                "description": "`Bearer`.",
+                "description": "`Bearer`, with `resource_metadata` (where an app starts the sign-in) and, for an access token that expired or was revoked, `error=\"invalid_token\"`.",
                 "schema": {
                   "type": "string"
                 }
@@ -261,7 +261,7 @@
             "description": "Unauthorized",
             "headers": {
               "WWW-Authenticate": {
-                "description": "`Bearer`.",
+                "description": "`Bearer`, with `resource_metadata` (where an app starts the sign-in) and, for an access token that expired or was revoked, `error=\"invalid_token\"`.",
                 "schema": {
                   "type": "string"
                 }
@@ -386,7 +386,7 @@
             "description": "Unauthorized",
             "headers": {
               "WWW-Authenticate": {
-                "description": "`Bearer`.",
+                "description": "`Bearer`, with `resource_metadata` (where an app starts the sign-in) and, for an access token that expired or was revoked, `error=\"invalid_token\"`.",
                 "schema": {
                   "type": "string"
                 }
@@ -573,7 +573,7 @@
             "description": "Unauthorized",
             "headers": {
               "WWW-Authenticate": {
-                "description": "`Bearer`.",
+                "description": "`Bearer`, with `resource_metadata` (where an app starts the sign-in) and, for an access token that expired or was revoked, `error=\"invalid_token\"`.",
                 "schema": {
                   "type": "string"
                 }
@@ -652,7 +652,7 @@
             "description": "Unauthorized",
             "headers": {
               "WWW-Authenticate": {
-                "description": "`Bearer`.",
+                "description": "`Bearer`, with `resource_metadata` (where an app starts the sign-in) and, for an access token that expired or was revoked, `error=\"invalid_token\"`.",
                 "schema": {
                   "type": "string"
                 }
@@ -741,7 +741,7 @@
             "description": "Unauthorized",
             "headers": {
               "WWW-Authenticate": {
-                "description": "`Bearer`.",
+                "description": "`Bearer`, with `resource_metadata` (where an app starts the sign-in) and, for an access token that expired or was revoked, `error=\"invalid_token\"`.",
                 "schema": {
                   "type": "string"
                 }
@@ -842,7 +842,7 @@
             "description": "Unauthorized",
             "headers": {
               "WWW-Authenticate": {
-                "description": "`Bearer`.",
+                "description": "`Bearer`, with `resource_metadata` (where an app starts the sign-in) and, for an access token that expired or was revoked, `error=\"invalid_token\"`.",
                 "schema": {
                   "type": "string"
                 }
@@ -961,7 +961,7 @@
             "description": "Unauthorized",
             "headers": {
               "WWW-Authenticate": {
-                "description": "`Bearer`.",
+                "description": "`Bearer`, with `resource_metadata` (where an app starts the sign-in) and, for an access token that expired or was revoked, `error=\"invalid_token\"`.",
                 "schema": {
                   "type": "string"
                 }
@@ -1058,7 +1058,7 @@
             "description": "Unauthorized",
             "headers": {
               "WWW-Authenticate": {
-                "description": "`Bearer`.",
+                "description": "`Bearer`, with `resource_metadata` (where an app starts the sign-in) and, for an access token that expired or was revoked, `error=\"invalid_token\"`.",
                 "schema": {
                   "type": "string"
                 }
@@ -1137,7 +1137,7 @@
             "description": "Unauthorized",
             "headers": {
               "WWW-Authenticate": {
-                "description": "`Bearer`.",
+                "description": "`Bearer`, with `resource_metadata` (where an app starts the sign-in) and, for an access token that expired or was revoked, `error=\"invalid_token\"`.",
                 "schema": {
                   "type": "string"
                 }
@@ -1242,7 +1242,7 @@
             "description": "Unauthorized",
             "headers": {
               "WWW-Authenticate": {
-                "description": "`Bearer`.",
+                "description": "`Bearer`, with `resource_metadata` (where an app starts the sign-in) and, for an access token that expired or was revoked, `error=\"invalid_token\"`.",
                 "schema": {
                   "type": "string"
                 }
@@ -2443,14 +2443,33 @@
     "securitySchemes": {
       "apiKey": {
         "type": "http",
-        "description": "A workspace API key: `Authorization: Bearer tth_live_…` or `tth_test_…`. Requests from the Zapier and Make apps carry a sign-in token (`tth_oat_…`) instead, for the workspace and mode chosen when the connection was made.",
+        "description": "A workspace API key: `Authorization: Bearer tth_live_…` or `tth_test_…`. An app connected by signing in sends its access token (`tth_oat_…`) the same way (see `oauth`).",
         "scheme": "bearer"
+      },
+      "oauth": {
+        "type": "oauth2",
+        "description": "Sign in instead of an API key: OAuth 2.1 authorization code with PKCE (S256), public clients without a secret, `resource` = `https://api.tasktohuman.com/v1`. A member allows the app for one workspace and one mode; the access token (`tth_oat_…`, 15 minutes) then works exactly like an API key of them. Discovery: `https://api.tasktohuman.com/.well-known/oauth-protected-resource/v1`.",
+        "flows": {
+          "authorizationCode": {
+            "authorizationUrl": "https://app.tasktohuman.com/oauth/authorize",
+            "tokenUrl": "https://api.tasktohuman.com/api/auth/oauth/token",
+            "refreshUrl": "https://api.tasktohuman.com/api/auth/oauth/token",
+            "scopes": {
+              "tasks": "Create, read and cancel tasks in the chosen workspace and mode, and read its task types and people."
+            }
+          }
+        }
       }
     }
   },
   "security": [
     {
       "apiKey": [ ]
+    },
+    {
+      "oauth": [
+        "tasks"
+      ]
     }
   ],
   "tags": [

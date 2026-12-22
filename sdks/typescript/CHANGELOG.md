@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 (2026-12-22)
+
+- OAuth sign-in for products that connect to other people's workspaces: `OAuthClient` (`registerClient`,
+  `createAuthorization`, `parseCallback`, `exchangeCode`, `refresh`, `revoke`), with PKCE and no client secret.
+- `OAuthSession` renews a connection's tokens by itself, one refresh at a time, and gives them to `onTokens` to store
+  before they are used.
+- `TaskToHuman` takes `accessToken` or `tokenSource` instead of `apiKey` (exactly one). With a `tokenSource`, a 401
+  `invalid_token` passes the refused token to the source (`refusedToken`) and sends the request once more. In TypeScript, `TaskToHumanOptions.apiKey` is now
+  optional.
+- `OAuthError` and `SignInRequiredError`.
+
 ## 0.2.0 (2026-12-07)
 
 - Task files: `uploadAttachment({ name, content })` (POST /v1/attachments) returns a `StagedFile`; `createTask` takes

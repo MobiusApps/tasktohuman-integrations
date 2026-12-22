@@ -1,17 +1,19 @@
 """Which packages a run of sdk-ci publishes (README, "CI and publishing").
 
   python3 -I -B .github/scripts/publish_plan.py [repository root]
-      PUBLISH_MODE   auto | no | npm | pypi | both | n8n   (a push to main runs as auto)
-      GITHUB_OUTPUT, GITHUB_STEP_SUMMARY   set by GitHub Actions; the outputs npm, pypi and n8n (true or false)
+      PUBLISH_MODE   auto | no | npm | pypi | both | n8n | nuget | maven   (a push to main runs as auto)
+      GITHUB_OUTPUT, GITHUB_STEP_SUMMARY   set by GitHub Actions; the outputs npm, pypi, n8n, nuget and maven
+                     (true or false)
 
 Modes:
-  - auto: each package whose version in the repository is not yet on its registry (npm or PyPI). A version that
-    is already there is skipped; a pre-release (0.2.0-rc.1, 0.2.0rc1 ...) is never published automatically; a
-    version lower than the registry's latest is refused (the run fails).
-  - npm, pypi, both, n8n: exactly those packages, without asking the registries (they refuse a version they have).
+  - auto: each package whose version in the repository is not yet on its registry (npm, PyPI, NuGet or Maven
+    Central). A version that is already there is skipped; a pre-release (0.2.0-rc.1, 0.2.0rc1 ...) is never
+    published automatically; a version lower than the registry's latest is refused (the run fails).
+  - npm, pypi, both (npm and pypi), n8n, nuget, maven: exactly those packages, without asking the registries (they
+    refuse a version they have).
   - no: nothing.
 
-Fail closed: when a registry gives anything but a clean answer (200 with the expected JSON, or 404) after a few
+Fail closed: when a registry gives anything but a clean answer (200 with the expected content, or 404) after a few
 tries, the script stops with an error and writes no outputs, so nothing is published on a doubtful answer.
 
 Before any package is planned for publishing, its CHANGELOG.md must start with `## <version> (<YYYY-MM-DD>)`, and,
@@ -31,8 +33,9 @@ import urllib.parse
 import urllib.request
 from http.client import HTTPException
 
-MODES = ("auto", "no", "npm", "pypi", "both", "n8n")
-FORCED = {"no": (), "npm": ("npm",), "pypi": ("pypi",), "both": ("npm", "pypi"), "n8n": ("n8n",)}
+MODES = ("auto", "no", "npm", "pypi", "both", "n8n", "nuget", "maven")
+FORCED = {"no": (), "npm": ("npm",), "pypi": ("pypi",), "both": ("npm", "pypi"), "n8n": ("n8n",), "nuget": ("nuget",),
+          "maven": ("maven",)}
 TRIES = 4
 BACKOFF_SECONDS = 2  # doubled after each failed try: 2, 4, 8
 TIMEOUT_SECONDS = 20
@@ -62,22 +65,31 @@ def read(path):
 
 
 def packages(root):
-    """The three published packages with the version each one has in the repository."""
+    """The published packages with the version each one has in the repository."""
     def npm_version(folder):
         data = json.loads(read(os.path.join(root, folder, "package.json")))
         return data["name"], data["version"]
 
+    def version_in(path, pattern):
+        found = re.search(pattern, read(os.path.join(root, path)), re.M)
+        if not found:
+            raise Failure("%s: no version line" % path)
+        return found.group(1)
+
     ts_name, ts_version = npm_version("sdks/typescript")
     n8n_name, n8n_version = npm_version("n8n")
-    m = re.search(r'^__version__ = "([^"]+)"$', read(os.path.join(root, "sdks/python/src/tasktohuman/_version.py")),
-                  re.M)
-    if not m:
-        raise Failure("sdks/python/src/tasktohuman/_version.py: no __version__ line")
+    py_version = version_in("sdks/python/src/tasktohuman/_version.py", r'^__version__ = "([^"]+)"$')
+    net_version = version_in("sdks/dotnet/src/TaskToHuman/TaskToHuman.csproj", r"^ *<Version>([^<]+)</Version>$")
+    # Two spaces in: the project's own version, not a dependency's or a plugin's.
+    java_version = version_in("sdks/java/pom.xml", r"^  <version>([^<]+)</version>$")
     return [
         Package("npm", ts_name, "npm", ts_version, os.path.join(root, "sdks/typescript/CHANGELOG.md"),
                 os.path.join(root, "sdks/typescript/src/version.ts")),
-        Package("pypi", "tasktohuman", "pypi", m.group(1), os.path.join(root, "sdks/python/CHANGELOG.md")),
+        Package("pypi", "tasktohuman", "pypi", py_version, os.path.join(root, "sdks/python/CHANGELOG.md")),
         Package("n8n", n8n_name, "npm", n8n_version, os.path.join(root, "n8n/CHANGELOG.md")),
+        Package("nuget", "TaskToHuman", "nuget", net_version, os.path.join(root, "sdks/dotnet/CHANGELOG.md")),
+        Package("maven", "com.tasktohuman:tasktohuman", "maven", java_version,
+                os.path.join(root, "sdks/java/CHANGELOG.md")),
     ]
 
 
@@ -134,9 +146,9 @@ def fetch(url, accept="application/json"):
         return error.code, b""
 
 
-def get(url, fetch_fn, sleep, accept="application/json"):
-    """The parsed JSON of a 200, or None for a 404. Network errors, 429 and 5xx are tried again; anything else,
-    or no clean answer after TRIES, is a Failure."""
+def get_body(url, fetch_fn, sleep, accept):
+    """The body of a 200, or None for a 404. Network errors, 429 and 5xx are tried again; anything else, or no clean
+    answer after TRIES, is a Failure."""
     problem = None
     for attempt in range(TRIES):
         if attempt:
@@ -151,17 +163,25 @@ def get(url, fetch_fn, sleep, accept="application/json"):
         if status == 200:
             if len(body) > MAX_BYTES:
                 raise Failure("%s: answer larger than %d bytes" % (url, MAX_BYTES))
-            try:
-                data = json.loads(body)
-            except ValueError:
-                raise Failure("%s: answered 200 with a body that is not JSON" % url)
-            if not isinstance(data, dict):
-                raise Failure("%s: answered 200 with JSON that is not an object" % url)
-            return data
+            return body
         problem = "HTTP %s" % status
         if status != 429 and status < 500:
             break
     raise Failure("%s: no clean answer (%s); nothing is published on a doubtful answer" % (url, problem))
+
+
+def get(url, fetch_fn, sleep, accept="application/json"):
+    """The parsed JSON object of a 200, or None for a 404 (get_body)."""
+    body = get_body(url, fetch_fn, sleep, accept)
+    if body is None:
+        return None
+    try:
+        data = json.loads(body)
+    except ValueError:
+        raise Failure("%s: answered 200 with a body that is not JSON" % url)
+    if not isinstance(data, dict):
+        raise Failure("%s: answered 200 with JSON that is not an object" % url)
+    return data
 
 
 def npm_state(name, version, fetch_fn, sleep):
@@ -194,9 +214,41 @@ def pypi_state(name, version, fetch_fn, sleep):
     return exists, latest
 
 
+def nuget_state(name, version, fetch_fn, sleep):
+    """(version is on NuGet, NuGet's highest stable version or None)."""
+    url = "https://api.nuget.org/v3-flatcontainer/%s/index.json" % urllib.parse.quote(name.lower())
+    doc = get(url, fetch_fn, sleep)
+    if doc is None:
+        return False, None  # the package was never published
+    versions = doc.get("versions")
+    if not isinstance(versions, list) or not all(isinstance(v, str) for v in versions):
+        raise Failure("%s: the answer has no list of versions" % url)
+    stable = [v for v in versions if kind(v) == "stable"]
+    return version in versions, max(stable, key=core, default=None)
+
+
+def maven_state(name, version, fetch_fn, sleep):
+    """(version is on Maven Central, its latest release or None). The version's own POM decides; the metadata file
+    names the latest release."""
+    group, artifact = name.split(":")
+    folder = "https://repo1.maven.org/maven2/%s/%s" % (group.replace(".", "/"), artifact)
+    pom = "%s/%s/%s-%s.pom" % (folder, version, artifact, version)
+    if get_body(pom, fetch_fn, sleep, "*/*") is not None:
+        return True, version
+    metadata = folder + "/maven-metadata.xml"
+    body = get_body(metadata, fetch_fn, sleep, "*/*")
+    if body is None:
+        return False, None  # never published
+    release = re.search(r"<release>([^<]+)</release>", body.decode("utf-8", "replace"))
+    if not release:
+        raise Failure("%s: no <release> version" % metadata)
+    return False, release.group(1)
+
+
 # ---------------------------------------------------------------- the plan
 
-REGISTRY_NAME = {"npm": "npm", "pypi": "PyPI"}
+REGISTRY_NAME = {"npm": "npm", "pypi": "PyPI", "nuget": "NuGet", "maven": "Maven Central"}
+STATE = {"npm": npm_state, "pypi": pypi_state, "nuget": nuget_state, "maven": maven_state}
 
 
 def plan(mode, pkgs, fetch_fn=fetch, sleep=time.sleep):
@@ -218,8 +270,7 @@ def plan(mode, pkgs, fetch_fn=fetch, sleep=time.sleep):
             decided[p.key] = False
             rows.append((p, "pre-release: publish by hand"))
             continue
-        state = npm_state if p.registry == "npm" else pypi_state
-        exists, latest = state(p.name, p.version, fetch_fn, sleep)
+        exists, latest = STATE[p.registry](p.name, p.version, fetch_fn, sleep)
         if exists:
             decided[p.key] = False
             rows.append((p, "already on %s" % where))

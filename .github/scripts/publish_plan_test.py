@@ -19,10 +19,17 @@ import publish_plan as pp  # noqa: E402
 NPM_SDK = "https://registry.npmjs.org/@tasktohuman%2Fsdk"
 NPM_N8N = "https://registry.npmjs.org/n8n-nodes-tasktohuman"
 PYPI = "https://pypi.org/pypi/tasktohuman/json"
+NUGET = "https://api.nuget.org/v3-flatcontainer/tasktohuman/index.json"
+MAVEN = "https://repo1.maven.org/maven2/com/tasktohuman/tasktohuman/"
+MAVEN_METADATA = MAVEN + "maven-metadata.xml"
 
 
 def pypi_version(v):
     return "https://pypi.org/pypi/tasktohuman/%s/json" % v
+
+
+def maven_pom(v):
+    return "%s%s/tasktohuman-%s.pom" % (MAVEN, v, v)
 
 
 def write(root, path, text):
@@ -32,15 +39,25 @@ def write(root, path, text):
         fh.write(text)
 
 
-def repo(root, ts="0.1.1", py="0.1.1", n8n="0.1.1", ts_const=None, changelogs=None):
+def repo(root, ts="0.1.1", py="0.1.1", n8n="0.1.1", ts_const=None, changelogs=None, net="0.1.0", java="0.1.0"):
     write(root, "sdks/typescript/package.json", json.dumps({"name": "@tasktohuman/sdk", "version": ts}))
     write(root, "sdks/typescript/src/version.ts", 'export const VERSION = "%s";\n' % (ts_const or ts))
     write(root, "sdks/python/src/tasktohuman/_version.py", '"""Doc."""\n\n__version__ = "%s"\n' % py)
     write(root, "n8n/package.json", json.dumps({"name": "n8n-nodes-tasktohuman", "version": n8n}))
+    write(root, "sdks/dotnet/src/TaskToHuman/TaskToHuman.csproj",
+          "<Project>\n  <PropertyGroup>\n    <Version>%s</Version>\n  </PropertyGroup>\n</Project>\n" % net)
+    write(root, "sdks/java/pom.xml", "<project>\n  <version>%s</version>\n  <dependencies>\n    <dependency>\n"
+          "      <version>9.9.9</version>\n    </dependency>\n  </dependencies>\n</project>\n" % java)
     changelogs = changelogs or {}
-    for folder, v in (("sdks/typescript", ts), ("sdks/python", py), ("n8n", n8n)):
+    for folder, v in (("sdks/typescript", ts), ("sdks/python", py), ("n8n", n8n), ("sdks/dotnet", net),
+                      ("sdks/java", java)):
         heading = changelogs.get(folder, "## %s (2026-11-27)" % v)
         write(root, folder + "/CHANGELOG.md", "# Changelog\n\n%s\n\n- A change.\n\n## 0.1.0 (2026-11-20)\n" % heading)
+
+
+def outcome(*published):
+    """The plan's outputs when exactly these packages are published."""
+    return {key: "true" if key in published else "false" for key in ("npm", "pypi", "n8n", "nuget", "maven")}
 
 
 def npm_doc(versions, latest):
@@ -66,10 +83,13 @@ class Registry:
         return status, body
 
 
-def released(ts=("0.1.0",), py=("0.1.0",), n8n=("0.1.0",)):
-    """Registry answers for packages whose versions `ts`, `py` and `n8n` are published (the last is the latest)."""
+def released(ts=("0.1.0",), py=("0.1.0",), n8n=("0.1.0",), net=("0.1.0",), java=("0.1.0",)):
+    """Registry answers for packages whose versions are published (the last of each is the latest)."""
     answers = {NPM_SDK: (200, npm_doc(ts, ts[-1])), NPM_N8N: (200, npm_doc(n8n, n8n[-1])),
-               PYPI: (200, {"info": {"version": py[-1]}})}
+               PYPI: (200, {"info": {"version": py[-1]}}), NUGET: (200, {"versions": list(net)}),
+               MAVEN_METADATA: (200, ("<metadata><release>%s</release></metadata>" % java[-1]).encode())}
+    for v in java:
+        answers[maven_pom(v)] = (200, b"<project/>")
     for v in py:
         answers[pypi_version(v)] = (200, {"info": {"version": v}})
     return answers
@@ -105,7 +125,7 @@ class AutoMode(Base):
         repo(self.root, "0.1.0", "0.1.0", "0.1.0")
         code, outputs, summary = self.run_main("auto", Registry(released()))
         self.assertEqual(code, 0)
-        self.assertEqual(outputs, {"npm": "false", "pypi": "false", "n8n": "false"})
+        self.assertEqual(outputs, outcome())
         self.assertIn("| @tasktohuman/sdk | 0.1.0 | already on npm |", summary)
         self.assertIn("| tasktohuman | 0.1.0 | already on PyPI |", summary)
 
@@ -113,14 +133,14 @@ class AutoMode(Base):
         repo(self.root)
         code, outputs, summary = self.run_main("auto", Registry(released()))
         self.assertEqual(code, 0)
-        self.assertEqual(outputs, {"npm": "true", "pypi": "true", "n8n": "true"})
+        self.assertEqual(outputs, outcome("npm", "pypi", "n8n"))
         self.assertIn("| @tasktohuman/sdk | 0.1.1 | not on npm: publish |", summary)
         self.assertIn("| tasktohuman | 0.1.1 | not on PyPI: publish |", summary)
 
     def test_only_the_changed_package_is_published(self):
         repo(self.root, "0.1.0", "0.1.0", "0.2.0")
         code, outputs, _ = self.run_main("auto", Registry(released()))
-        self.assertEqual((code, outputs), (0, {"npm": "false", "pypi": "false", "n8n": "true"}))
+        self.assertEqual((code, outputs), (0, outcome("n8n")))
 
     def test_a_package_never_published_is_published(self):
         repo(self.root, "0.1.0", "0.1.0", "0.1.0")
@@ -154,15 +174,60 @@ class AutoMode(Base):
         repo(self.root, "0.2.0-rc.1", "0.2.0rc1", "0.1.0")
         registry = Registry(released())
         code, outputs, summary = self.run_main("auto", registry)
-        self.assertEqual((code, outputs), (0, {"npm": "false", "pypi": "false", "n8n": "false"}))
+        self.assertEqual((code, outputs), (0, outcome()))
         self.assertIn("| @tasktohuman/sdk | 0.2.0-rc.1 | pre-release: publish by hand |", summary)
         self.assertIn("| tasktohuman | 0.2.0rc1 | pre-release: publish by hand |", summary)
-        self.assertEqual(registry.calls, [NPM_N8N])  # pre-releases need no registry answer
+        self.assertEqual(registry.calls, [NPM_N8N, NUGET, maven_pom("0.1.0")])  # pre-releases need no registry answer
 
     def test_unknown_version_shape_fails(self):
         repo(self.root, "latest", "0.1.0", "0.1.0")
         code, outputs, _ = self.run_main("auto", Registry(released()))
         self.assertEqual((code, outputs), (1, {}))
+
+
+class NuGetAndMaven(Base):
+    def test_never_published_packages_are_published(self):
+        repo(self.root, "0.1.0", "0.1.0", "0.1.0")
+        answers = released()
+        for url in (NUGET, MAVEN_METADATA, maven_pom("0.1.0")):
+            del answers[url]
+        code, outputs, summary = self.run_main("auto", Registry(answers))
+        self.assertEqual((code, outputs), (0, outcome("nuget", "maven")))
+        self.assertIn("| TaskToHuman | 0.1.0 | not on NuGet: publish |", summary)
+        self.assertIn("| com.tasktohuman:tasktohuman | 0.1.0 | not on Maven Central: publish |", summary)
+
+    def test_new_versions_are_published(self):
+        repo(self.root, "0.1.0", "0.1.0", "0.1.0", net="0.10.0", java="0.10.0")
+        answers = released(net=("0.1.0", "0.9.0", "0.11.0-rc.1"), java=("0.1.0", "0.9.0"))
+        code, outputs, _ = self.run_main("auto", Registry(answers))
+        self.assertEqual((code, outputs), (0, outcome("nuget", "maven")))
+
+    def test_lower_than_latest_is_refused(self):
+        for changed in ({"net": "0.2.0"}, {"java": "0.2.0"}):
+            with self.subTest(changed=changed):
+                repo(self.root, "0.1.0", "0.1.0", "0.1.0", **changed)
+                answers = released(net=("0.1.0", "0.3.0"), java=("0.1.0", "0.3.0"))
+                code, outputs, summary = self.run_main("auto", Registry(answers))
+                self.assertEqual((code, outputs), (1, {}))
+                self.assertIn("latest 0.3.0", summary)
+
+    def test_doubtful_answers_fail(self):
+        for url, answer in ((NUGET, (200, {})), (NUGET, (200, {"versions": [1]})), (NUGET, (403, b"")),
+                            (maven_pom("0.2.0"), (403, b"")), (MAVEN_METADATA, (200, b"<html>"))):
+            with self.subTest(url=url, answer=answer):
+                repo(self.root, "0.1.0", "0.1.0", "0.1.0", java="0.2.0")
+                answers = released()
+                answers[url] = answer
+                code, outputs, _ = self.run_main("auto", Registry(answers))
+                self.assertEqual((code, outputs), (1, {}))
+
+    def test_a_project_file_without_a_version_fails(self):
+        for path in ("sdks/dotnet/src/TaskToHuman/TaskToHuman.csproj", "sdks/java/pom.xml"):
+            with self.subTest(path=path):
+                repo(self.root, "0.1.0", "0.1.0", "0.1.0")
+                write(self.root, path, "<project/>\n")
+                code, outputs, _ = self.run_main("auto", Registry(released()))
+                self.assertEqual((code, outputs), (1, {}))
 
 
 class FailClosed(Base):
@@ -240,7 +305,7 @@ class ReleaseFiles(Base):
     def test_a_package_not_published_needs_no_changelog_entry(self):
         repo(self.root, "0.1.0", "0.1.1", "0.1.0", changelogs={"n8n": "## 0.2.0 (unreleased)"})
         code, outputs, _ = self.run_main("auto", Registry(released()))
-        self.assertEqual((code, outputs), (0, {"npm": "false", "pypi": "true", "n8n": "false"}))
+        self.assertEqual((code, outputs), (0, outcome("pypi")))
 
     def test_forced_publishes_are_checked_too(self):
         repo(self.root, changelogs={"sdks/typescript": "## 0.1.1 (unreleased)"})
@@ -250,17 +315,16 @@ class ReleaseFiles(Base):
 
 class ManualModes(Base):
     def test_forced_inputs_publish_exactly_those_packages_without_asking(self):
-        expected = {"no": ("false", "false", "false"), "npm": ("true", "false", "false"),
-                    "pypi": ("false", "true", "false"), "both": ("true", "true", "false"),
-                    "n8n": ("false", "false", "true")}
-        for mode, (npm, pypi, n8n) in expected.items():
+        expected = {"no": (), "npm": ("npm",), "pypi": ("pypi",), "both": ("npm", "pypi"), "n8n": ("n8n",),
+                    "nuget": ("nuget",), "maven": ("maven",)}
+        for mode, published in expected.items():
             with self.subTest(mode=mode):
                 repo(self.root, "0.1.0", "0.1.0", "0.1.0")
                 if os.path.exists(os.path.join(self.root, "out.txt")):
                     os.remove(os.path.join(self.root, "out.txt"))
                 registry = Registry({})
                 code, outputs, _ = self.run_main(mode, registry)
-                self.assertEqual((code, outputs), (0, {"npm": npm, "pypi": pypi, "n8n": n8n}))
+                self.assertEqual((code, outputs), (0, outcome(*published)))
                 self.assertEqual(registry.calls, [])
 
     def test_unknown_mode_fails(self):

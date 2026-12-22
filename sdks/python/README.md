@@ -5,8 +5,9 @@ The official Python SDK for [TaskToHuman](https://tasktohuman.com): your code as
 - Standard library only, no dependencies. Python 3.10 or newer.
 - Typed responses (`TypedDict`s, snake_case as on the wire) and typed errors carrying the API's `code`.
 - Idempotency keys on every create, retries with backoff, and `verify_callback` for signed callbacks.
+- Two ways to authenticate: your workspace's API key, or an [OAuth sign-in](#sign-in-with-tasktohuman-oauth) that lets other people connect their own workspace to your product.
 
-Server-side only: an API key must never reach a browser or an app you ship.
+Server-side only: an API key or access token must never reach a browser or an app you ship.
 
 ## Install
 
@@ -264,6 +265,128 @@ A task on a consensus step (several people, N approvals) also has `quorum`: `nee
 
 `get_task` and `cancel_task` return `payload_sha256`, the SHA-256 of the payload as TaskToHuman stored it, the value the task's audit trail records. Keep it if you may need to prove later which payload a decision was about.
 
+## Sign in with TaskToHuman (OAuth)
+
+Use this when your product connects to **other people's** workspaces: they sign in, choose the workspace and Test or Live, and allow it, and you never see an API key. One connection is for one workspace and one mode. For your own workspace an API key is simpler. It is OAuth 2 with PKCE for a public client: there is no client secret.
+
+**1. Register your app once** and keep the `client_id` (it is not a secret). Redirect URIs are https, or http on `localhost`, `127.0.0.1` or `[::1]`:
+
+```python
+from tasktohuman import OAuthClient
+
+client = OAuthClient.register_client("Acme Refunds", ["http://localhost:3000/tasktohuman/callback"])
+print(client.client_id)  # tth_oac_…
+```
+
+A registered client that is not used for 30 days is deleted, unless a connection made with it can still refresh. If you host a client ID metadata document, use its https URL as `client_id` instead and skip this step.
+
+**2. Sign in, keep the tokens, create a task.** A whole server with Flask (`pip install flask`):
+
+```python
+import json
+import os
+
+from flask import Flask, redirect, request, session
+from tasktohuman import OAuthClient, OAuthError, OAuthSession, TaskToHuman, TokenSet
+
+oauth = OAuthClient(os.environ["TTH_CLIENT_ID"], "http://localhost:3000/tasktohuman/callback")
+
+
+# One connection in a file, to keep the example short. Store yours per customer, encrypted: the tokens are secrets.
+def save_tokens(tokens: TokenSet) -> None:
+    with open(os.open("tokens.json", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        json.dump(tokens.to_dict(), f)
+
+
+def load_tokens() -> TokenSet:
+    with open("tokens.json") as f:
+        return TokenSet.from_dict(json.load(f))
+
+
+# Keep one client per connection. save_tokens gets the new tokens after every refresh.
+clients: dict[str, TaskToHuman] = {}
+
+
+def connect(tokens: TokenSet) -> TaskToHuman:
+    clients["acme"] = TaskToHuman(token_source=OAuthSession(oauth, tokens, save_tokens))
+    return clients["acme"]
+
+
+app = Flask(__name__)
+app.secret_key = os.environ["SESSION_SECRET"]
+verifiers: dict[str, str] = {}  # state -> code_verifier; Flask's cookie is readable, so the verifier stays here
+
+
+@app.get("/tasktohuman/connect")
+def start():
+    sign_in = oauth.create_authorization()
+    session["tasktohuman_state"] = sign_in.state  # ties the callback to the browser that started the sign-in
+    verifiers[sign_in.state] = sign_in.code_verifier
+    return redirect(sign_in.url)
+
+
+@app.get("/tasktohuman/callback")
+def callback():
+    state = session.pop("tasktohuman_state", None)
+    verifier = verifiers.pop(state, None)
+    if verifier is None:
+        return "Start again.", 400
+    try:
+        code = oauth.parse_callback(request.url, state)  # checks state and issuer
+        tokens = oauth.exchange_code(code, verifier)
+    except OAuthError as err:
+        return f"Not connected: {err.code}", 400
+    save_tokens(tokens)
+    connect(tokens)
+    return "Connected."
+
+
+@app.post("/refunds/<order>")
+def refund(order: str):
+    tth = clients.get("acme") or connect(load_tokens())
+    task = tth.create_task(
+        "approve_refund",
+        payload={"order_id": order, "amount": 249},
+        idempotency_key=f"refund-{order}",
+    )
+    return {"id": task["id"]}
+
+
+if __name__ == "__main__":
+    app.run(port=3000)
+```
+
+`parse_callback` takes the full URL, the path with its query, or the query string. `tth.get_me()` tells which organization, workspace and mode the person chose. A code lasts 2 minutes and works once: if `exchange_code` fails, start the sign-in again. When the same person connects the same app, workspace and mode again, the new connection replaces the earlier one.
+
+**Keep the tokens.** A `TokenSet` (`access_token`, `refresh_token`, `expires_at`, `scope`) goes to plain JSON with `to_dict()` and back with `TokenSet.from_dict(data)`. It is **a secret**: its `repr` hides the tokens, the dict does not. An access token lasts 15 minutes. `OAuthSession` renews it when 60 seconds or less are left, or when the API refuses it with 401 `invalid_token` (the request is then sent once more). Every refresh also **replaces the refresh token**:
+
+- `on_tokens` (the third argument) runs before the new access token is used. Overwrite the stored tokens there. If they are lost, the person must sign in again. If it raises, the call fails with that error and the next call offers the same tokens to `on_tokens` again. Do not use the session inside it.
+- Threads that call at the same time share one refresh. Use **one `OAuthSession` per connection** in a process.
+- **Several processes** (such as gunicorn workers) that use one connection must share the stored tokens, and only one may refresh at a time (a lock in your database, for example). A replaced refresh token works for 60 more seconds, which covers a race, not separate copies: used later, it ends the connection for everyone.
+- A connection that is not refreshed for 60 days ends.
+
+**When the connection is over** (revoked, or ended as above; the server answers a refresh with `invalid_grant`), calls raise `SignInRequiredError`, and that session keeps raising it. Ask the person to connect again and make a new session. Any other failure of a refresh (a network error, a 429) leaves the tokens as they were: the next call tries again.
+
+**Retries of a refresh** stay inside the 60 seconds that a replaced refresh token still works: an attempt has a timeout of 15 seconds (or `timeout`, if shorter), and none starts more than 45 seconds after the first. A `Retry-After` that goes past that is not waited for: the call fails with an `OAuthError` that has `retry_after`.
+
+To disconnect, revoke either token and delete what you stored: `oauth.revoke(load_tokens().refresh_token)`.
+
+**Without `OAuthSession`:** call `oauth.refresh(refresh_token)` yourself and pass `access_token=`, or pass your own `token_source=`: an object with `access_token(*, refused_token=None)`, which returns the current access token. It is asked before every request. When the API refuses a token (401 `invalid_token`), it is asked once more with that token as `refused_token`: if it is still your current token, renew it and return the new one; if not, another request already renewed it, so return the current one.
+
+**Async.** `AsyncOAuthClient` has the same calls, awaitable (`parse_callback` sends nothing and is a plain method), and `AsyncOAuthSession` is the session for it; its `on_tokens` may be a coroutine function:
+
+```python
+from tasktohuman import AsyncOAuthClient, AsyncOAuthSession, AsyncTaskToHuman
+
+oauth = AsyncOAuthClient(os.environ["TTH_CLIENT_ID"], "https://app.example.com/tasktohuman/callback")
+tokens = await oauth.exchange_code(oauth.parse_callback(callback_url, state), code_verifier)
+tth = AsyncTaskToHuman(token_source=AsyncOAuthSession(oauth, tokens, on_tokens=store_tokens))
+```
+
+`AsyncTaskToHuman` takes a token source whose `access_token` is a coroutine method (it runs on your event loop) or a plain one, such as an `OAuthSession` (it runs in the worker thread). `TaskToHuman` takes only a plain one.
+
+`OAuthClient(client_id, redirect_uri, *, issuer="https://api.tasktohuman.com", resource=None, timeout=30.0, max_retries=2, ssl_context=None)`: `resource` is `<issuer>/v1` unless you set it, and the last three are those of [`TaskToHuman`](#options). Make one and keep it: it reads the server's metadata once.
+
 ## Callbacks
 
 TaskToHuman posts the finished task to your callback URL, signed with your workspace's signing secret (`whsec_…`). Verify it with the **raw body bytes**, before parsing:
@@ -347,7 +470,7 @@ except ValidationError as err:
 | Error | When |
 | --- | --- |
 | `ValidationError` | 400 (`validation_failed` with `errors`, such as `errors["approvers.0"]` or `errors["files.0"]`; codes such as `chain_override_not_allowed`, `owner_not_allowed_with_chain`, `task_file_invalid`; `attachment_type_not_allowed`), 413 `attachment_too_large` |
-| `AuthenticationError` | 401 |
+| `AuthenticationError` | 401: the API key or access token is wrong, expired or revoked |
 | `LimitReachedError` | 402 (`task_limit_reached`, `test_task_limit_reached`) |
 | `NotEnoughCreditsError` | 402 `not_enough_credits`, a `LimitReachedError` with `needed`, `available`, `held`, `reason`, `auto_buy` ([Out of credits](#out-of-credits)) |
 | `PermissionDeniedError` | 403 (`feature_not_in_plan` with `problem["feature"]`, `attachment_storage_full`, `open_steps_not_available`, organization states, `api_key_paused` with `problem["until"]` when support paused the key, `address_blocked`) |
@@ -359,6 +482,8 @@ except ValidationError as err:
 | `ServerError` | 5xx |
 | `APIError` | any other error status, including a refused redirect |
 | `APIConnectionError` | network error or timeout (the reason is in `__cause__`) |
+| `OAuthError` | a sign-in step failed. `code` is the server's (`invalid_grant`, `invalid_client`, `invalid_target`, `temporarily_unavailable`), `access_denied`, or a check of the SDK (`state_mismatch`, `issuer_mismatch`, `invalid_callback`, `invalid_response`); also `status` (or `None`) and `retry_after` |
+| `SignInRequiredError` | an `OAuthError`: `invalid_grant` from a refresh. The connection is over and the person must sign in again |
 | `WaitTimeoutError` | `wait_for_decision` ran out of time |
 | `SignatureVerificationError` | `verify_callback` refused a callback |
 
@@ -387,6 +512,7 @@ It is not retried: a retry cannot succeed until the organization has credits. An
 - `get_task`, `download_task_attachment`, `list_tasks`, `list_task_types`, `get_task_type`, `list_humans`, `get_me`, `get_entitlements`, `upload_attachment` and `create_task` (always with the same idempotency key) are retried on 429, 5xx and network errors. `cancel_task` is retried on 429 only. 402 and other 4xx are never retried.
 - `max_retries=2` by default: waits of 0.5 s then 1 s, or the `Retry-After` of a 429 or 503. A `Retry-After` over 60 s is not waited for: the error is raised at once with `retry_after` set.
 - `timeout=30.0` seconds applies to **each attempt**. With retries, one call can take longer (at most about two minutes with the defaults and 60 s `Retry-After`s). Set `max_retries=0` to handle retries yourself.
+- The sign-in: `create_authorization` and `revoke` are retried like reads, and `refresh` too, within 45 seconds; `exchange_code` and `register_client` only on 429. With a `token_source`, any call refused with 401 `invalid_token` is sent once more with a renewed token; that does not count as one of the `max_retries`.
 - Redirects are refused: the API never redirects, and following one would send your key elsewhere.
 
 ```python
@@ -409,7 +535,9 @@ task = await tth.wait_for_decision(task["id"], timeout=600)
 
 ```python
 TaskToHuman(
-    api_key,
+    api_key,  # exactly one of api_key,
+    access_token=None,  # an OAuth access token that you renew yourself,
+    token_source=None,  # or a token source, such as an OAuthSession
     base_url="https://api.tasktohuman.com",  # http only for localhost
     timeout=30.0,
     max_retries=2,
@@ -417,7 +545,15 @@ TaskToHuman(
 )
 ```
 
-The key is never read from the environment for you, never logged and never shown: `repr(client)` and every error hide it.
+The key is never read from the environment for you, never logged and never shown: `repr(client)` and every error hide it. The same goes for tokens, sign-in codes and PKCE verifiers.
+
+**HTTP.** The SDK sends its requests with the standard library's `urllib`. `ssl_context` sets the certificates to trust (or a client certificate), and the usual `HTTPS_PROXY` and `NO_PROXY` environment variables set a proxy. `TaskToHuman`, `AsyncTaskToHuman`, `OAuthClient`, `AsyncOAuthClient` and `register_client` all work this way:
+
+```python
+import ssl
+
+tth = TaskToHuman(api_key, ssl_context=ssl.create_default_context(cafile="/etc/ssl/company-ca.pem"))
+```
 
 ## Keep personal data out of logs
 

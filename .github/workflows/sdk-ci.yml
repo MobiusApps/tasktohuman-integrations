@@ -20,12 +20,12 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        # auto: the packages whose version is not yet on the registry (as a push does); no: nothing; npm, pypi, both,
-        # n8n: exactly those packages (a registry refuses a version it already has); zapier: the Zapier app only;
-        # make: the Make app only.
+        # auto: the packages whose version is not yet on the registry (as a push does); no: nothing; npm, pypi, both
+        # (npm and pypi: the TypeScript and Python SDKs), n8n, nuget, maven: exactly those packages (a registry refuses
+        # a version it already has); zapier: the Zapier app only; make: the Make app only.
         description: "Also publish the tested packages (main only, after the environment's approval)"
         type: choice
-        options: ["no", "auto", "npm", "pypi", "both", "n8n", "zapier", "make"]
+        options: ["no", "auto", "npm", "pypi", "both", "n8n", "nuget", "maven", "zapier", "make"]
         default: "no"
   # Automatic runs: every push to main and every pull request that touches a package, the API description, the
   # fixtures or the CI itself. A push to main publishes as "auto" does; a pull request never publishes.
@@ -181,6 +181,127 @@ jobs:
         with:
           name: sdk-python
           path: sdks/python/dist/*
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  sdk-dotnet:
+    # Locked restore, build, tests on .NET 8 and .NET 10, and a check of what the NuGet package holds.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, x64, tasktohuman]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: sdks/dotnet
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The SDKs go to the runner's tool cache, like Node's and Python's; packages, caches and settings to the job's
+      # temporary folder, not to the runner's home.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Folders of the .NET tools
+        run: |
+          {
+            echo "DOTNET_CLI_HOME=$RUNNER_TEMP/dotnet-home"
+            echo "NUGET_PACKAGES=$RUNNER_TEMP/nuget-packages"
+            echo "NUGET_HTTP_CACHE_PATH=$RUNNER_TEMP/nuget-http"
+          } >> "$GITHUB_ENV"
+
+      - name: Restore (locked)
+        run: dotnet restore --locked-mode
+
+      - name: Build
+        run: dotnet build -c Release --no-restore
+
+      - name: Test
+        run: dotnet test -c Release --no-build
+
+      # The package for the GitHub release and, when the plan says so, for publish-nuget (the very file it uploads).
+      - name: Pack
+        run: |
+          rm -rf "$RUNNER_TEMP/pack"
+          dotnet pack src/TaskToHuman -c Release --no-build -o "$RUNNER_TEMP/pack"
+
+      - name: Package holds only the library, its XML docs, README, CHANGELOG, LICENSE and NOTICE, and no dependencies
+        run: |
+          python3 -I - "$RUNNER_TEMP"/pack/*.nupkg <<'PY'
+          import re, sys, zipfile
+          z = zipfile.ZipFile(sys.argv[1])
+          ours = {"lib/net8.0/TaskToHuman.dll", "lib/net8.0/TaskToHuman.xml", "README.md", "CHANGELOG.md", "LICENSE",
+                  "NOTICE", "TaskToHuman.nuspec"}
+          # What NuGet itself adds to every package.
+          nuget = re.compile(r"_rels/\.rels|\[Content_Types\]\.xml|package/services/metadata/core-properties/[0-9a-z]+\.psmdcp")
+          names = {n for n in z.namelist() if not nuget.fullmatch(n)}
+          assert names == ours, names ^ ours
+          nuspec = z.read("TaskToHuman.nuspec").decode("utf-8-sig")
+          assert "<dependency " not in nuspec, nuspec
+          assert '<license type="expression">Apache-2.0</license>' in nuspec, nuspec
+          PY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-dotnet
+          path: ${{ runner.temp }}/pack/*.nupkg
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  sdk-java:
+    # Build, tests, and the jars Maven Central asks for (main, sources, javadoc), unsigned.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, x64, tasktohuman]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: sdks/java
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # settings-path: the action always writes a Maven settings file, by default into the runner's home. Nothing here
+      # reads it.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+          settings-path: ${{ runner.temp }}/setup-java
+
+      # The wrapper keeps Maven itself under MAVEN_USER_HOME. Without `unzip` on the runner it downloads the .tar.gz but
+      # still compares it with the .zip's checksum, so it then needs the .tar.gz's own (raise it with the wrapper's
+      # Maven version).
+      - name: Maven Wrapper (nothing in the runner's home)
+        run: |
+          echo "MAVEN_USER_HOME=$RUNNER_TEMP/maven-home" >> "$GITHUB_ENV"
+          if ! command -v unzip >/dev/null; then
+            sed -i 's/^distributionSha256Sum=.*/distributionSha256Sum=80ffca22aed9e8b9713a232f3394fd81d7f20322df75efdb2b047dbd3e3a23bb/' \
+              .mvn/wrapper/maven-wrapper.properties
+          fi
+
+      - name: Build, test, sources and javadoc
+        run: ./mvnw -B -ntp -Dmaven.repo.local="$RUNNER_TEMP/m2" -Prelease -Dgpg.skip verify
+
+      # For the GitHub release. publish-maven builds its own from the same commit: Maven signs and uploads in one run.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-java
+          path: sdks/java/target/*.jar
           if-no-files-found: error
           overwrite: true
           retention-days: 30
@@ -400,11 +521,11 @@ jobs:
 
   # One GitHub Release per commit of main that passed every package job above (README, "Releases on GitHub"): the tag
   # YYYYMMDD-xx on this commit, notes with the SDK versions and the commits since the previous release, and the
-  # packages the jobs built. This job publishes nothing to npm or PyPI. A commit that already has its release gets no
+  # packages the jobs built. This job publishes nothing to a package registry. A commit that already has its release gets no
   # second one (a re-run is safe).
   release:
     name: GitHub release
-    needs: [sdk-typescript, sdk-python, n8n-node, zapier-app, make-app]
+    needs: [sdk-typescript, sdk-python, sdk-dotnet, sdk-java, n8n-node, zapier-app, make-app]
     if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, linux, x64, tasktohuman]
     timeout-minutes: 10
@@ -431,20 +552,22 @@ jobs:
       - name: Create the release
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          RELEASE_INTRO: "The SDK and n8n node packages built from this commit, after their checks passed. Not published to npm or PyPI by this release."
+          RELEASE_INTRO: "The SDK and n8n node packages built from this commit, after their checks passed. Not published to a package registry by this release."
         run: |
           RELEASE_FACTS="$(jq -n --arg ts "$(jq -r .version sdks/typescript/package.json)" \
             --arg py "$(sed -nE 's/^__version__ = "([^"]+)"$/\1/p' sdks/python/src/tasktohuman/_version.py)" \
+            --arg net "$(sed -nE 's|^ *<Version>([^<]+)</Version>$|\1|p' sdks/dotnet/src/TaskToHuman/TaskToHuman.csproj)" \
+            --arg java "$(sed -nE 's|^  <version>([^<]+)</version>$|\1|p' sdks/java/pom.xml)" \
             --arg n8n "$(jq -r .version n8n/package.json)" \
             --arg zapier "$(jq -r .version zapier/package.json)" \
             --arg make "$(jq -r .version make/package.json)" \
-            '[["TypeScript SDK (@tasktohuman/sdk)", $ts], ["Python SDK (tasktohuman)", $py], ["n8n node (n8n-nodes-tasktohuman)", $n8n], ["Zapier app (pushed to Zapier by its own job, not by this release)", $zapier], ["Make app (uploaded to Make by its own job, not by this release)", $make], ["Licence", "Apache-2.0 (SDKs), MIT (n8n node, Zapier app, Make app)"]]')"
+            '[["TypeScript SDK (@tasktohuman/sdk)", $ts], ["Python SDK (tasktohuman)", $py], [".NET SDK (TaskToHuman)", $net], ["Java SDK (com.tasktohuman:tasktohuman)", $java], ["n8n node (n8n-nodes-tasktohuman)", $n8n], ["Zapier app (pushed to Zapier by its own job, not by this release)", $zapier], ["Make app (uploaded to Make by its own job, not by this release)", $make], ["Licence", "Apache-2.0 (SDKs), MIT (n8n node, Zapier app, Make app)"]]')"
           export RELEASE_FACTS
           python3 -I -B .github/scripts/github_release.py repo "$RUNNER_TEMP"/packages/*
 
   # Which packages this run publishes (README, "CI and publishing"), from .github/scripts/publish_plan.py: on a push
-  # to main (and a run by hand with publish = auto), each package whose version is not yet on npm or PyPI; on a run by
-  # hand otherwise, what the input names. It reads the public registries only: no secrets, no OIDC token. It fails,
+  # to main (and a run by hand with publish = auto), each package whose version is not yet on its registry (npm, PyPI,
+  # NuGet or Maven Central); on a run by hand otherwise, what the input names. It reads the public registries only: no secrets, no OIDC token. It fails,
   # and nothing is published, when a registry gives no clean answer, when a version is lower than the registry's
   # latest, or when a package to publish has no dated changelog entry for its version. The table is in the summary.
   plan:
@@ -460,6 +583,8 @@ jobs:
       npm: ${{ steps.plan.outputs.npm }}
       pypi: ${{ steps.plan.outputs.pypi }}
       n8n: ${{ steps.plan.outputs.n8n }}
+      nuget: ${{ steps.plan.outputs.nuget }}
+      maven: ${{ steps.plan.outputs.maven }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -482,7 +607,7 @@ jobs:
   # either way.
   publish-npm:
     name: Publish to npm
-    needs: [sdk-typescript, sdk-python, n8n-node, zapier-app, make-app, plan]
+    needs: [sdk-typescript, sdk-python, sdk-dotnet, sdk-java, n8n-node, zapier-app, make-app, plan]
     if: >-
       github.repository == 'MobiusApps/tasktohuman-integrations' && github.ref == 'refs/heads/main'
       && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -528,7 +653,7 @@ jobs:
   # fallback.
   publish-pypi:
     name: Publish to PyPI
-    needs: [sdk-typescript, sdk-python, n8n-node, zapier-app, make-app, plan]
+    needs: [sdk-typescript, sdk-python, sdk-dotnet, sdk-java, n8n-node, zapier-app, make-app, plan]
     if: >-
       github.repository == 'MobiusApps/tasktohuman-integrations' && github.ref == 'refs/heads/main'
       && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -555,13 +680,134 @@ jobs:
           # Empty when the secret is not set: the action then uses trusted publishing.
           password: ${{ secrets.PYPI_API_TOKEN }}
 
+  # Pushes the NuGet package the sdk-dotnet job built and tested, when the plan says so (on main only, after every
+  # package job passed), and only after the "nuget" environment's reviewer approves, if it has one. Only the last step
+  # gets the environment secret NUGET_API_KEY; `dotnet nuget push` reads that variable itself (.NET SDK 10.0.300 or
+  # later), so the key is on no command line.
+  publish-nuget:
+    name: Publish to NuGet
+    needs: [sdk-typescript, sdk-python, sdk-dotnet, sdk-java, n8n-node, zapier-app, make-app, plan]
+    if: >-
+      github.repository == 'MobiusApps/tasktohuman-integrations' && github.ref == 'refs/heads/main'
+      && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && needs.plan.outputs.nuget == 'true'
+    runs-on: [self-hosted, linux, x64, tasktohuman]
+    timeout-minutes: 10
+    concurrency:
+      group: publish-nuget
+      cancel-in-progress: false
+    environment:
+      name: nuget
+      url: https://www.nuget.org/packages/TaskToHuman
+    permissions: {}
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-dotnet
+          path: ${{ runner.temp }}/pack
+
+      # The SDKs go to the runner's tool cache, like Node's and Python's; packages, caches and settings to the job's
+      # temporary folder, not to the runner's home.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.tool_cache }}/dotnet
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Folders of the .NET tools
+        run: |
+          {
+            echo "DOTNET_CLI_HOME=$RUNNER_TEMP/dotnet-home"
+            echo "NUGET_PACKAGES=$RUNNER_TEMP/nuget-packages"
+            echo "NUGET_HTTP_CACHE_PATH=$RUNNER_TEMP/nuget-http"
+          } >> "$GITHUB_ENV"
+
+      - name: Publish
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: |
+          if [[ -z "$NUGET_API_KEY" ]]; then
+            # Not set up (yet): the job stays green and says so, as publish-make does.
+            echo "::notice::The nuget environment has no secret NUGET_API_KEY (README, CI and publishing): nothing was published to NuGet."
+            echo "NuGet not configured: nothing was published." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          dotnet nuget push "$RUNNER_TEMP"/pack/*.nupkg --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+  # Builds, signs and uploads the Java SDK to Maven Central, when the plan says so (on main only, after every package job
+  # passed), and only after the "maven" environment's reviewer approves, if it has one. The build is the one sdk-java
+  # tested, from the same commit, without running the tests again: no test code runs next to the signing key. The
+  # environment secrets reach only the last step. The upload waits until Maven Central has published the version (up to
+  # 30 minutes).
+  publish-maven:
+    name: Publish to Maven Central
+    needs: [sdk-typescript, sdk-python, sdk-dotnet, sdk-java, n8n-node, zapier-app, make-app, plan]
+    if: >-
+      github.repository == 'MobiusApps/tasktohuman-integrations' && github.ref == 'refs/heads/main'
+      && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && needs.plan.outputs.maven == 'true'
+    runs-on: [self-hosted, linux, x64, tasktohuman]
+    timeout-minutes: 45
+    concurrency:
+      group: publish-maven
+      cancel-in-progress: false
+    environment:
+      name: maven
+      url: https://central.sonatype.com/artifact/com.tasktohuman/tasktohuman
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: sdks/java
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # settings-path: the action always writes a Maven settings file, by default into the runner's home. Nothing here
+      # reads it.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+          settings-path: ${{ runner.temp }}/setup-java
+
+      # The wrapper keeps Maven itself under MAVEN_USER_HOME. Without `unzip` on the runner it downloads the .tar.gz but
+      # still compares it with the .zip's checksum, so it then needs the .tar.gz's own (raise it with the wrapper's
+      # Maven version).
+      - name: Maven Wrapper (nothing in the runner's home)
+        run: |
+          echo "MAVEN_USER_HOME=$RUNNER_TEMP/maven-home" >> "$GITHUB_ENV"
+          if ! command -v unzip >/dev/null; then
+            sed -i 's/^distributionSha256Sum=.*/distributionSha256Sum=80ffca22aed9e8b9713a232f3394fd81d7f20322df75efdb2b047dbd3e3a23bb/' \
+              .mvn/wrapper/maven-wrapper.properties
+          fi
+
+      - name: Publish
+        env:
+          CENTRAL_TOKEN_USERNAME: ${{ secrets.CENTRAL_TOKEN_USERNAME }}
+          CENTRAL_TOKEN_PASSWORD: ${{ secrets.CENTRAL_TOKEN_PASSWORD }}
+          MAVEN_GPG_KEY: ${{ secrets.MAVEN_GPG_KEY }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+        run: |
+          if [[ -z "$CENTRAL_TOKEN_USERNAME" || -z "$CENTRAL_TOKEN_PASSWORD" || -z "$MAVEN_GPG_KEY" || -z "$MAVEN_GPG_PASSPHRASE" ]]; then
+            # Not set up (yet): the job stays green and says so, as publish-make does.
+            echo "::notice::The maven environment lacks CENTRAL_TOKEN_USERNAME, CENTRAL_TOKEN_PASSWORD, MAVEN_GPG_KEY or MAVEN_GPG_PASSPHRASE (README, CI and publishing): nothing was published to Maven Central."
+            echo "Maven Central not configured: nothing was published." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          ./mvnw -B -ntp -Dmaven.repo.local="$RUNNER_TEMP/m2" -Prelease -Dmaven.test.skip=true -s .mvn/central-settings.xml deploy
+
   # Publishes the n8n node tarball the n8n-node job built and tested, when the plan says so (on main only, after every
   # package job passed), and only after the "npm" environment's reviewer approves, if it has one. n8n requires
   # community nodes to be published from GitHub Actions with provenance. Authentication as for publish-npm.
   # Afterwards, n8n's own scanner checks the published package in scan-n8n, a job without the OIDC token.
   publish-n8n:
     name: Publish the n8n node to npm
-    needs: [sdk-typescript, sdk-python, n8n-node, zapier-app, make-app, plan]
+    needs: [sdk-typescript, sdk-python, sdk-dotnet, sdk-java, n8n-node, zapier-app, make-app, plan]
     if: >-
       github.repository == 'MobiusApps/tasktohuman-integrations' && github.ref == 'refs/heads/main'
       && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -607,7 +853,7 @@ jobs:
   # hand as before: the app's environment (`env:set`, the client secret), `promote` and `migrate`.
   publish-zapier:
     name: Push the Zapier app to Zapier
-    needs: [sdk-typescript, sdk-python, n8n-node, zapier-app, make-app]
+    needs: [sdk-typescript, sdk-python, sdk-dotnet, sdk-java, n8n-node, zapier-app, make-app]
     if: needs.zapier-app.outputs.publish == 'true'
     runs-on: [self-hosted, linux, x64, tasktohuman]
     timeout-minutes: 15
@@ -668,7 +914,7 @@ jobs:
   # client secret) and the acceptance scenarios in Make.
   publish-make:
     name: Upload the Make app to Make
-    needs: [sdk-typescript, sdk-python, n8n-node, zapier-app, make-app]
+    needs: [sdk-typescript, sdk-python, sdk-dotnet, sdk-java, n8n-node, zapier-app, make-app]
     if: needs.make-app.outputs.publish == 'true'
     runs-on: [self-hosted, linux, x64, tasktohuman]
     timeout-minutes: 15

@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <!-- Turns on the trimming and AOT analyzers: the library reads and writes JSON with generated code (ApiJson). -->
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- Debug symbols (with SourceLink) are inside the dll: one package to publish. -->
+    <DebugType>embedded</DebugType>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <PackageId>TaskToHuman</PackageId>
+    <!-- The one place for the version: the User-Agent reads it from the assembly. -->
+    <Version>0.1.0</Version>
+    <Title>TaskToHuman SDK for .NET</Title>
+    <Description>Official .NET SDK for the TaskToHuman API: create tasks for people, wait for their decision, verify signed callbacks, sign in with OAuth. No dependencies; bring your own HttpClient.</Description>
+    <Authors>João Figueiredo Consultoria, Lda</Authors>
+    <Company>João Figueiredo Consultoria, Lda</Company>
+    <Copyright>Copyright 2026 João Figueiredo Consultoria, Lda</Copyright>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>tasktohuman human-in-the-loop human-approval approval ai-agents webhooks sdk</PackageTags>
+    <PackageProjectUrl>https://github.com/MobiusApps/tasktohuman-integrations/tree/main/sdks/dotnet</PackageProjectUrl>
+    <PackageReleaseNotes>https://github.com/MobiusApps/tasktohuman-integrations/blob/main/sdks/dotnet/CHANGELOG.md</PackageReleaseNotes>
+    <RepositoryUrl>https://github.com/MobiusApps/tasktohuman-integrations</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md;../../CHANGELOG.md;../../LICENSE;../../NOTICE" Pack="true" PackagePath="/" Visible="false" />
+    <InternalsVisibleTo Include="TaskToHuman.Tests" />
+  </ItemGroup>
+
+</Project>

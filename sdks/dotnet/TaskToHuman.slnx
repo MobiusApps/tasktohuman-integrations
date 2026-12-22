@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TaskToHuman/TaskToHuman.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TaskToHuman.Tests/TaskToHuman.Tests.csproj" />
+  </Folder>
+</Solution>

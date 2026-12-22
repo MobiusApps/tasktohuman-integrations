@@ -1,6 +1,7 @@
 """Typed errors. Branch on ``APIError.code``, as the Errors page says.
 
-No error ever holds the request, its headers or the API key.
+No error ever holds the request, its headers, the API key, a token, a sign-in
+code or a PKCE verifier.
 """
 
 from __future__ import annotations
@@ -51,7 +52,7 @@ class ValidationError(APIError):
 
 
 class AuthenticationError(APIError):
-    """401: the key is missing, malformed, unknown or revoked."""
+    """401: the API key or access token is missing, malformed, unknown, expired or revoked."""
 
 
 class LimitReachedError(APIError):
@@ -167,6 +168,31 @@ class ServerError(APIError):
 
 class APIConnectionError(TaskToHumanError):
     """The request failed before an answer arrived: network error or timeout. ``__cause__`` has the reason."""
+
+
+class OAuthError(TaskToHumanError):
+    """An OAuth sign-in step failed. Branch on ``code``.
+
+    ``code`` is the server's ``error`` (such as ``invalid_grant``,
+    ``invalid_client``, ``invalid_target`` or ``temporarily_unavailable``),
+    ``access_denied`` when the person cancelled, or one of the SDK's own
+    checks: ``state_mismatch``, ``issuer_mismatch``, ``invalid_callback`` or
+    ``invalid_response``. ``status`` is the HTTP status of the server's answer,
+    ``None`` when there was none (a check of the callback failed).
+    """
+
+    def __init__(self, message: str, code: str, status: int | None = None, retry_after: int | None = None) -> None:
+        self.code = code
+        self.status = status
+        self.retry_after = retry_after
+        super().__init__(message)
+
+
+class SignInRequiredError(OAuthError):
+    """The connection is over (revoked, unused for 60 days, or its refresh token was used after it was replaced).
+
+    The person must sign in again. A session that raised this keeps raising it.
+    """
 
 
 class WaitTimeoutError(TaskToHumanError):

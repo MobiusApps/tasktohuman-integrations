@@ -6,7 +6,9 @@ dependencies**: it uses the platform's `fetch` and Web Crypto.
 
 - ESM with type declarations, for Node.js 22 or later. The code uses only Web APIs (no `node:` imports, checked in
   CI), so it is written to run on Deno, Bun and Cloudflare Workers too; those runtimes are not yet tested in CI.
-- **Server-side only.** The client holds your API key: never ship it in a web page or an app.
+- **Server-side only.** The client holds your API key or access token: never ship it in a web page or an app.
+- Two ways to authenticate: your workspace's API key, or an [OAuth sign-in](#sign-in-with-tasktohuman-oauth) that lets
+  other people connect their own workspace to your product.
 - Covers `/v1`: create, get, list and cancel tasks, list task types and humans, `GET /v1/me`,
   `GET /v1/entitlements`, plus `waitForDecision` and `verifyCallback`.
 
@@ -51,11 +53,13 @@ the first finish.
 
 ```ts
 new TaskToHuman({
-  apiKey,                 // required
+  apiKey,                 // exactly one of apiKey,
+  accessToken,            //   an OAuth access token that you renew yourself,
+  tokenSource,            //   or a token source, such as an OAuthSession
   baseUrl,                // default "https://api.tasktohuman.com"; plain http only for localhost
   timeoutMs,              // default 30_000, per attempt
   maxRetries,             // default 2
-  fetch,                  // optional fetch implementation
+  fetch,                  // optional fetch implementation (see "Bring your own fetch")
 });
 
 await tth.createTask(params, { idempotencyKey?, signal? });   // Task
@@ -89,6 +93,146 @@ empty when none): a routing rule of the workspace may set both, and may change t
 
 **Test mode.** A `tth_test_…` key works the same way: its tasks have `test: true`, notify only the key's creator and
 never count toward usage. Nothing in the SDK changes.
+
+## Sign in with TaskToHuman (OAuth)
+
+Use this when your product connects to **other people's** workspaces: they sign in, choose the workspace and Test or
+Live, and allow it, and you never see an API key. One connection is for one workspace and one mode. For your own
+workspace an API key is simpler. It is OAuth 2 with PKCE for a public client: there is no client secret.
+
+**1. Register your app once** and keep the `clientId` (it is not a secret). Redirect URIs are https, or http on
+`localhost`, `127.0.0.1` or `[::1]`:
+
+```ts
+import { OAuthClient } from "@tasktohuman/sdk";
+
+const { clientId } = await OAuthClient.registerClient("Acme Refunds", ["http://localhost:3000/tasktohuman/callback"]);
+console.log(clientId); // tth_oac_…
+```
+
+A registered client that is not used for 30 days is deleted, unless a connection made with it can still refresh. If you
+host a client ID metadata document, use its https URL as `clientId` instead and skip this step.
+
+**2. Sign in, keep the tokens, create a task.** A whole server with Express (`npm install express express-session`):
+
+```ts
+import { readFile, writeFile } from "node:fs/promises";
+import express from "express";
+import session from "express-session";
+import { OAuthClient, OAuthError, OAuthSession, TaskToHuman, type TokenSet } from "@tasktohuman/sdk";
+
+declare module "express-session" {
+  interface SessionData {
+    signIn: { state: string; codeVerifier: string };
+  }
+}
+
+const oauth = new OAuthClient({
+  clientId: process.env.TTH_CLIENT_ID!,
+  redirectUri: "http://localhost:3000/tasktohuman/callback",
+});
+
+// One connection in a file, to keep the example short. Store yours per customer, encrypted: the tokens are secrets.
+const saveTokens = (tokens: TokenSet) => writeFile("tokens.json", JSON.stringify(tokens), { mode: 0o600 });
+const loadTokens = async () => JSON.parse(await readFile("tokens.json", "utf8")) as TokenSet;
+
+// Keep one client per connection. saveTokens gets the new tokens after every refresh.
+let tth: TaskToHuman | undefined;
+const connect = (tokens: TokenSet) =>
+  (tth = new TaskToHuman({ tokenSource: new OAuthSession(oauth, tokens, saveTokens) }));
+
+const app = express();
+// The session cookie ties the callback to the browser that started the sign-in.
+app.use(session({ secret: process.env.SESSION_SECRET!, resave: false, saveUninitialized: false }));
+
+app.get("/tasktohuman/connect", async (req, res) => {
+  const { url, state, codeVerifier } = await oauth.createAuthorization();
+  req.session.signIn = { state, codeVerifier };
+  res.redirect(url);
+});
+
+app.get("/tasktohuman/callback", async (req, res) => {
+  const signIn = req.session.signIn;
+  delete req.session.signIn;
+  if (!signIn) return res.status(400).send("Start again.");
+  try {
+    const code = oauth.parseCallback(req.url, signIn.state); // checks state and issuer
+    const tokens = await oauth.exchangeCode(code, signIn.codeVerifier);
+    await saveTokens(tokens);
+    connect(tokens);
+  } catch (error) {
+    if (error instanceof OAuthError) return res.status(400).send(`Not connected: ${error.code}`);
+    throw error;
+  }
+  return res.send("Connected.");
+});
+
+app.post("/refunds/:order", async (req, res) => {
+  tth ??= connect(await loadTokens());
+  const task = await tth.createTask(
+    { task_type: "approve_refund", payload: { order_id: req.params.order, amount: 249 } },
+    { idempotencyKey: `refund-${req.params.order}` },
+  );
+  res.json({ id: task.id });
+});
+
+app.listen(3000);
+```
+
+`oauth.parseCallback` also takes the full URL, the query string or its `URLSearchParams`. `tth.getMe()` tells which
+organization, workspace and mode the person chose. A code lasts 2 minutes and works once: if `exchangeCode` fails, start
+the sign-in again. When the same person connects the same app, workspace and mode again, the new connection replaces the
+earlier one.
+
+**Keep the tokens.** A `TokenSet` is plain JSON (`accessToken`, `refreshToken`, `expiresAt`, `scope`) and **a secret**:
+never log it. An access token lasts 15 minutes. `OAuthSession` renews it when 60 seconds or less are left, or when the API
+refuses it with 401 `invalid_token` (the request is then sent once more). Every refresh also **replaces the refresh token**:
+
+- `onTokens` (the third argument) is awaited before the new access token is used. Overwrite the stored tokens there. If
+  they are lost, the person must sign in again. If it throws, the call fails with that error and the next call offers the
+  same tokens to `onTokens` again. Do not use the session inside it.
+- Calls at the same time share one refresh. Use **one `OAuthSession` per connection** in a process.
+- **Several processes** that use one connection must share the stored tokens, and only one may refresh at a time (a lock
+  in your database, for example). A replaced refresh token works for 60 more seconds, which covers a race, not separate
+  copies: used later, it ends the connection for everyone.
+- A connection that is not refreshed for 60 days ends.
+
+**When the connection is over** (revoked, or ended as above; the server answers a refresh with `invalid_grant`), calls
+throw `SignInRequiredError`, and that session keeps throwing it. Ask the person to connect again and make a new
+session. Any other failure of a refresh (a network error, a 429) leaves the tokens as they were: the next call tries
+again.
+
+**Retries of a refresh** stay inside the 60 seconds that a replaced refresh token still works: an attempt takes at most
+15 seconds (or `timeoutMs`, if shorter), and none starts more than 45 seconds after the first. A `Retry-After` that goes past that is not waited for: the call
+fails with an `OAuthError` that has `retryAfter`.
+
+To disconnect, revoke either token and delete what you stored: `await oauth.revoke((await loadTokens()).refreshToken)`.
+
+**Without `OAuthSession`:** call `oauth.refresh(refreshToken)` yourself and pass `accessToken`, or pass your own
+`tokenSource`: an object with `accessToken({ refusedToken })`, which returns the current access token (or a promise of it).
+It is asked before every request. When the API refuses a token (401 `invalid_token`), it is asked once more with that
+token as `refusedToken`: if it is still your current token, renew it and return the new one; if not, another request
+already renewed it, so return the current one.
+
+`OAuthClient` takes `clientId`, `redirectUri`, and optionally `issuer` (default `https://api.tasktohuman.com`), `resource`
+(default `<issuer>/v1`), `timeoutMs`, `maxRetries` and `fetch`. Make one and keep it: it reads the server's metadata once.
+
+## Bring your own fetch
+
+`TaskToHuman`, `OAuthClient` and `OAuthClient.registerClient` (in its third argument) take a `fetch`: use it for a proxy, a
+custom CA, tracing or tests. It gets a URL string and a standard `RequestInit`, and must return a standard `Response`. It
+must pass on `signal` (the timeout) and `redirect: "manual"`. Do not log its headers or bodies: they hold your
+credentials.
+
+```ts
+const tracedFetch: typeof fetch = async (input, init) => {
+  const started = Date.now();
+  const response = await fetch(input, init);
+  console.log(init?.method, new URL(String(input)).pathname, response.status, `${Date.now() - started} ms`);
+  return response;
+};
+const tth = new TaskToHuman({ apiKey: process.env.TTH_API_KEY!, fetch: tracedFetch });
+```
 
 ## Response fields and files
 
@@ -379,7 +523,7 @@ Every error extends `TaskToHumanError`. API errors are `APIError` subclasses wit
 | Class | Status | Examples of `code` |
 | --- | --- | --- |
 | `ValidationError` | 400, 413 | `validation_failed` (see `errors["payload.order_id"]`, `errors["approvers.0"]`, `errors["files.0"]`; codes such as `chain_override_not_allowed`, `owner_not_allowed_with_chain`, `task_file_invalid`), `bad_request`, `attachment_type_not_allowed`, `attachment_too_large` (413) |
-| `AuthenticationError` | 401 | `unauthorized` |
+| `AuthenticationError` | 401 | `unauthorized`: the API key or access token is wrong, expired or revoked |
 | `LimitReachedError` | 402 | `task_limit_reached`, `test_task_limit_reached` |
 | `NotEnoughCreditsError` (a `LimitReachedError`) | 402 | `not_enough_credits`, with `needed`, `available`, `held`, `reason`, `autoBuy` ([Out of credits](#out-of-credits)) |
 | `PermissionDeniedError` | 403 | `feature_not_in_plan` (with `problem.feature`), `attachment_storage_full`, `open_steps_not_available`, `organization_on_hold`, `api_key_paused` (support paused the key; the message says until when), `address_blocked` |
@@ -390,11 +534,14 @@ Every error extends `TaskToHumanError`. API errors are `APIError` subclasses wit
 | `RateLimitError` | 429 | `rate_limited` |
 | `ServerError` | 5xx | `server_error` |
 | `APIConnectionError` | none | a network failure, a timeout, or a redirect (refused, so the key never goes elsewhere) |
+| `OAuthError` | any or `null` | a sign-in step failed: the server's code (`invalid_grant`, `invalid_client`, `invalid_target`, `temporarily_unavailable`), `access_denied`, or a check of the SDK (`state_mismatch`, `issuer_mismatch`, `invalid_callback`, `invalid_response`) |
+| `SignInRequiredError` (an `OAuthError`) | 400 | `invalid_grant` from a refresh: the connection is over, the person must sign in again |
 | `WaitTimeoutError` | none | `waitForDecision` ran out of time; `task` is the last state seen |
 | `SignatureVerificationError` | none | `verifyCallback` refused the callback; see `reason` |
 
 An error answer without a JSON body (a proxy's error page) gets the documented code for its status:
-`server_error` (5xx), `rate_limited` (429), `unauthorized` (401) or `not_found` (404), otherwise `http_<status>`. Errors never contain your API key.
+`server_error` (5xx), `rate_limited` (429), `unauthorized` (401) or `not_found` (404), otherwise `http_<status>`. Errors never contain
+your API key, a token, a sign-in code or a PKCE verifier.
 
 ### Out of credits
 
@@ -431,6 +578,9 @@ code that catches every 402 keeps working.
 - **`uploadAttachment`** is retried the same way; see [task files](#files-for-the-people-answering-task-files).
 - **`cancelTask`** is retried only on 429: a cancel that succeeded but whose answer was lost would otherwise come
   back as a confusing `409 task_already_finished`.
+- **The sign-in:** `createAuthorization` and `revoke` are retried like reads, and `refresh` too, within 45 seconds; `exchangeCode` and
+  `registerClient` only on 429. With a `tokenSource`, any call refused with 401 `invalid_token` is sent once more with
+  a renewed token; that does not count as one of the `maxRetries`.
 - A 429 or 503 waits the seconds in `Retry-After` (if it is more than 60, the error is thrown at once with
   `retryAfter` set). Otherwise the waits are 0.5 s, then 1 s.
 - `timeoutMs` applies **per attempt**. With the defaults and a 60 s `Retry-After`, a call can take about two

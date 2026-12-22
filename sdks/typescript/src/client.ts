@@ -1,5 +1,16 @@
 import { TaskToHumanError, WaitTimeoutError } from "./errors.js";
-import { send, sendForBytes, sleep, type HttpConfig, type HttpRequest } from "./http.js";
+import {
+  headerSafe,
+  httpSettings,
+  normalizeBaseUrl,
+  send,
+  sendForBytes,
+  sleep,
+  type HttpConfig,
+  type HttpOptions,
+  type HttpRequest,
+} from "./http.js";
+import type { TokenSource } from "./oauth.js";
 import type {
   AttachmentFile,
   CreateTaskParams,
@@ -17,17 +28,19 @@ import type {
   TaskTypeList,
 } from "./types.js";
 
-export interface TaskToHumanOptions {
+/** Give exactly one of `apiKey`, `accessToken` and `tokenSource`. */
+export interface TaskToHumanOptions extends HttpOptions {
   /** A workspace API key: tth_live_… or tth_test_…. Keep it on the server; never ship it to a browser or an app. */
-  apiKey: string;
+  apiKey?: string | undefined;
+  /** An access token from an OAuth sign-in, sent as it is. It lasts 15 minutes and you renew it yourself. */
+  accessToken?: string | undefined;
+  /**
+   * Gives the access token before every request: an `OAuthSession`, which renews it by itself, or your own. When the
+   * API refuses the token (401 `invalid_token`), it is told so once, and the request is sent once more with the token it returns.
+   */
+  tokenSource?: TokenSource | undefined;
   /** Default https://api.tasktohuman.com. Plain http is accepted only for localhost. */
   baseUrl?: string;
-  /** Per attempt, not in total: a retried call can take longer (see the README). Default 30 000. */
-  timeoutMs?: number;
-  /** Retries after the first attempt. Default 2. */
-  maxRetries?: number;
-  /** A fetch implementation, for tests or special runtimes. Default: the global fetch. */
-  fetch?: typeof fetch;
 }
 
 export interface CallOptions {
@@ -60,28 +73,16 @@ const IDEMPOTENCY_KEY = /^[\x21-\x7e](?:[\x20-\x7e]{0,253}[\x21-\x7e])?$/;
 const TASK_TYPE_KEY = /^[A-Za-z0-9_-]{1,255}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** The TaskToHuman API client. Server-side only: it holds your API key. */
+/** The TaskToHuman API client. Server-side only: it holds your API key or access token. */
 export class TaskToHuman {
   readonly baseUrl: string;
   readonly #config: HttpConfig;
 
   constructor(options: TaskToHumanOptions) {
-    // Never echo the key: a real key with a stray newline would otherwise reach error text through fetch.
-    const apiKey = typeof options?.apiKey === "string" ? options.apiKey.trim() : "";
-    if (!/^[\x21-\x7e]+$/.test(apiKey)) {
-      throw new TypeError("TaskToHuman: apiKey must be a tth_live_… or tth_test_… key (printable ASCII, no spaces).");
-    }
-    const timeoutMs = options.timeoutMs ?? 30_000;
-    const maxRetries = options.maxRetries ?? 2;
-    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new TypeError("TaskToHuman: timeoutMs must be > 0.");
-    if (!Number.isInteger(maxRetries) || maxRetries < 0) {
-      throw new TypeError("TaskToHuman: maxRetries must be a whole number >= 0.");
-    }
-    const fetchImpl = options.fetch ?? globalThis.fetch?.bind(globalThis);
-    if (typeof fetchImpl !== "function") throw new TypeError("TaskToHuman: no fetch available; pass options.fetch.");
-
-    this.baseUrl = normalizeBaseUrl(options.baseUrl ?? DEFAULT_BASE_URL);
-    this.#config = { baseUrl: this.baseUrl, apiKey, timeoutMs, maxRetries, fetch: fetchImpl };
+    const credential = credentialOf(options ?? {});
+    const settings = httpSettings(options, "TaskToHuman");
+    this.baseUrl = normalizeBaseUrl(options.baseUrl ?? DEFAULT_BASE_URL, "TaskToHuman: baseUrl");
+    this.#config = { ...settings, baseUrl: this.baseUrl, credential };
   }
 
   /**
@@ -310,6 +311,30 @@ export class TaskToHuman {
   }
 }
 
+/** The one credential given. Never echo it: a real key with a stray newline would otherwise reach error text. */
+function credentialOf({ apiKey, accessToken, tokenSource }: TaskToHumanOptions): string | TokenSource {
+  if ([apiKey, accessToken, tokenSource].filter((value) => value != null).length !== 1) {
+    throw new TypeError(
+      "TaskToHuman: give exactly one of apiKey (a tth_live_… or tth_test_… key), accessToken and tokenSource.",
+    );
+  }
+  if (tokenSource != null) {
+    if (typeof tokenSource.accessToken !== "function") {
+      throw new TypeError("TaskToHuman: tokenSource must have an accessToken() method, such as an OAuthSession.");
+    }
+    return tokenSource;
+  }
+  const credential = headerSafe(apiKey ?? accessToken);
+  if (credential === undefined) {
+    throw new TypeError(
+      apiKey != null
+        ? "TaskToHuman: apiKey must be a tth_live_… or tth_test_… key (printable ASCII, no spaces)."
+        : "TaskToHuman: accessToken must be an access token (printable ASCII, no spaces).",
+    );
+  }
+  return credential;
+}
+
 /** The query string of a list call: values that are not set are left out, a Date is sent as ISO 8601. */
 function queryOf(params: object): URLSearchParams {
   const query = new URLSearchParams();
@@ -318,24 +343,6 @@ function queryOf(params: object): URLSearchParams {
     query.set(name, value instanceof Date ? value.toISOString() : String(value));
   }
   return query;
-}
-
-function normalizeBaseUrl(value: string): string {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new TypeError("TaskToHuman: baseUrl is not a valid URL.");
-  }
-  const host = url.hostname;
-  const local = host === "localhost" || host.endsWith(".localhost") || host === "127.0.0.1" || host === "[::1]";
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) {
-    throw new TypeError("TaskToHuman: baseUrl must use https (plain http only for localhost).");
-  }
-  if (url.username || url.password || url.search || url.hash) {
-    throw new TypeError("TaskToHuman: baseUrl must not contain credentials, a query or a fragment.");
-  }
-  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 }
 
 /**
