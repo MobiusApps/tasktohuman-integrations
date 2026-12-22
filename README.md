@@ -291,9 +291,9 @@ run. Changes to `.github/` from a fork are not accepted.
 ### CI and publishing
 
 The SDKs (`@tasktohuman/sdk` on npm, `tasktohuman` on PyPI, `TaskToHuman` on NuGet, `com.tasktohuman:tasktohuman` on
-Maven Central) and the n8n node (`n8n-nodes-tasktohuman` on npm) are published by `sdk-ci`. npm and PyPI get the very
-files its jobs built and tested, with trusted publishing (OIDC, no tokens): the npm packages carry provenance, the PyPI
-files attestations. NuGet gets the tested package too, with an API key. The Java SDK is built again from the same commit,
+Maven Central) and the n8n node (`n8n-nodes-tasktohuman` on npm) are published by `sdk-ci`. npm, PyPI and NuGet
+get the very files its jobs built and tested, with trusted publishing (OIDC, no stored tokens): the npm packages carry
+provenance, the PyPI files attestations. The Java SDK is built again from the same commit,
 because Maven signs and uploads in one run.
 
 A release:
@@ -339,17 +339,30 @@ scenarios in Make stay by hand (set-up:
 
 ### Owner setup for NuGet and Maven Central (once)
 
-Until the secrets below are set, `publish-nuget` and `publish-maven` stay green with a notice and publish nothing.
-Once they are set, the next push to `main` (or a run by hand with `publish` = `auto`, `nuget` or `maven`) publishes.
+Until the settings below exist, `publish-nuget` and `publish-maven` stay green with a notice and publish nothing.
+Once they exist, the next push to `main` (or a run by hand with `publish` = `auto`, `nuget` or `maven`) publishes.
 Create both environments in the repository's **Settings**, **Environments**, with a required reviewer and only the
 `main` branch allowed.
 
 **NuGet** (environment `nuget`):
 
-1. Create an account on [nuget.org](https://www.nuget.org) (sign in with a Microsoft account).
-2. Under your user name, **API Keys**, **Create**: scope **Push** with new packages and package versions, glob pattern
-   `TaskToHuman`. The key expires: note the date and replace the secret before it.
-3. Save it as the environment's secret `NUGET_API_KEY`.
+1. Create an account on [nuget.org](https://www.nuget.org) (sign in with a Microsoft account): the one that
+   will own the package, or a member of the organization that will.
+2. Under your user name, **Trusted Publishing**, add a policy and choose that account or organization as its owner:
+
+   | Field | Value |
+   | --- | --- |
+   | Repository Owner | `MobiusApps` |
+   | Repository | `tasktohuman-integrations` |
+   | Workflow File | `sdk-ci.yml` |
+   | Environment | `nuget` |
+
+   If it asks for scopes, allow new packages as well as new versions, with the glob pattern `TaskToHuman`.
+
+3. In the `nuget` environment, add the **variable** (not a secret) `NUGET_USER`: the nuget.org profile name of the person
+   who made the policy, not the e-mail address.
+
+There is no API key to store: each publish gets its own, which lives one hour.
 
 **Maven Central** (environment `maven`):
 
