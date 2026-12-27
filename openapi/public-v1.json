@@ -1353,14 +1353,14 @@
               "null",
               "string"
             ],
-            "description": "Up to 200 characters; the task type's name when left out. Not encrypted and shown in notifications: keep sensitive data out of it."
+            "description": "Up to 200 characters, on one line (line breaks and other control characters become a space); the task type's name when left out. Not encrypted and shown in notifications: keep sensitive data out of it."
           },
           "payload": {
             "type": [
               "null",
               "object"
             ],
-            "description": "The task type's fields, as a JSON object of up to 64 KB. Fields marked sensitive appear only on the task page."
+            "description": "The task type's fields, as a JSON object of up to 64 KB. The same name twice in one object, at any depth, is refused (field_duplicate). Fields marked sensitive appear only on the task page."
           },
           "callback_url": {
             "type": [

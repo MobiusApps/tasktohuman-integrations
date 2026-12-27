@@ -12,7 +12,7 @@
     "status": 401,
     "headers": {
       "Content-Type": "application/problem+json",
-      "WWW-Authenticate": "Bearer"
+      "WWW-Authenticate": "Bearer resource_metadata=\"https://api.tasktohuman.com/.well-known/oauth-protected-resource/v1\""
     },
     "body": {
       "type": "https://tools.ietf.org/html/rfc9110#section-15.5.2",
